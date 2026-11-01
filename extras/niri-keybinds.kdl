@@ -1,0 +1,4 @@
+// Da incollare dentro il blocco binds { } della config di niri
+// (qui: ~/.config/niri/cfg/keybinds.kdl)
+Mod+Shift+C { spawn "/home/YOU/.local/bin/mini-claude-call" "spawn"; }
+Mod+Shift+X { spawn "/home/YOU/.local/bin/mini-claude-call" "clear"; }

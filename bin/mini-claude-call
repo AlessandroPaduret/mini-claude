@@ -1,0 +1,10 @@
+#!/bin/sh
+# Chiama una funzione del mini Claude; se non sta girando (o ha perso la finestra) lo riavvia prima
+PID=$(pgrep -f '^qs -p .*mini-claude/shell.qml' | head -1)
+if [ -z "$PID" ] || ! niri msg -j layers | grep -q '"mini-claude"'; then
+    [ -n "$PID" ] && kill "$PID"
+    setsid -f qs -p "$HOME/.config/mini-claude/shell.qml" > "$XDG_RUNTIME_DIR/miniclaude.log" 2>&1
+    sleep 2
+    PID=$(pgrep -f '^qs -p .*mini-claude/shell.qml' | head -1)
+fi
+qs ipc --pid "$PID" call miniclaude "$@"

@@ -1,0 +1,2864 @@
+// Mini Claude: un piccolo omino arancione che passeggia sul fondo dello schermo.
+// Cliccalo: dice un fun fact, esplode, si arrabbia o ti regala un fiore.
+// Avvio:  qs -p ~/.config/mini-claude/shell.qml
+import QtQuick
+import Quickshell
+import Quickshell.Wayland
+import Quickshell.Io
+
+PanelWindow {
+    id: win
+    anchors { top: true; bottom: true; left: true; right: true }
+    color: "transparent"
+    exclusionMode: ExclusionMode.Ignore
+    // dietro alle finestre; davanti a tutto solo quando il Claude fa qualcosa
+    readonly property bool onTop: claude.busy !== "" || win.battleInput || win.scareOn || win.fullInput
+    WlrLayershell.layer: onTop ? WlrLayer.Overlay : WlrLayer.Bottom
+    WlrLayershell.namespace: "mini-claude"
+    // la tastiera serve solo quando ti chiede un numero
+    WlrLayershell.keyboardFocus: claude.busy === "ask" ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
+
+    // Solo il mini Claude riceve i clic, il resto passa attraverso
+    // Durante l'inseguimento invece cattura tutto lo schermo per sapere dov'è il cursore
+    readonly property bool fullInput: ["chase", "carry", "gone"].indexOf(claude.busy) >= 0
+    property bool cursorHidden: false
+    property real mx: -1
+    property real my: -1
+    property real chaseSpeed: 2.5
+    property real chaseStartAt: 0
+
+    mask: Region {
+        x: (win.fullInput || win.battleInput) ? 0 : claude.x
+        y: (win.fullInput || win.battleInput) ? 0 : claude.y
+        width: (win.fullInput || win.battleInput) ? win.width : claude.width
+        height: (win.fullInput || win.battleInput) ? win.height : claude.height
+        regions: [win.cardReg, win.card2Reg].concat(win.crowdRegs)   // photocard + Claude spawnati ricevono i clic
+    }
+
+    MouseArea {
+        id: tracker
+        anchors.fill: parent
+        z: 1
+        enabled: win.fullInput
+        hoverEnabled: true
+        acceptedButtons: Qt.AllButtons
+        cursorShape: win.cursorHidden ? Qt.BlankCursor : Qt.ArrowCursor
+        onPositionChanged: (m) => { win.mx = m.x; win.my = m.y }
+    }
+
+    readonly property var funFacts: [
+        "I wombat fanno la cacca a forma di cubo.",
+        "I polpi hanno tre cuori. E nessuno spezzato, si spera.",
+        "Botanicamente le banane sono bacche. Le fragole no.",
+        "Gli squali esistono da prima degli alberi.",
+        "Il cuore del gamberetto si trova nella testa.",
+        "Le lontre marine si tengono per mano mentre dormono.",
+        "I koala hanno impronte digitali quasi uguali alle nostre.",
+        "L'animale nazionale della Scozia è l'unicorno.",
+        "I pinguini regalano sassolini alla persona amata. Pinguino amata.",
+        "Le giraffe hanno sette vertebre nel collo, come noi.",
+        "Nell'Ottocento il ketchup veniva venduto come medicina.",
+        "Le farfalle sentono i sapori con le zampe.",
+        "L'occhio di uno struzzo è più grande del suo cervello.",
+        "In inglese un gruppo di fenicotteri si chiama 'flamboyance'.",
+        "Il miele ben conservato non va praticamente mai a male.",
+        "Le capre di gruppi diversi hanno 'accenti' diversi.",
+        "Il gatto più longevo registrato, Creme Puff, visse 38 anni.",
+        "Le formiche non fanno un sonno lungo: fanno centinaia di pisolini."
+    ]
+
+    // ---------- Particelle (esplosione + coriandoli) ----------
+    property var particles: []
+
+    function spawn(n, cx, cy, colors, kind) {
+        for (let i = 0; i < n; i++) {
+            const a = Math.random() * Math.PI * 2;
+            const s = kind === "confetti" ? 2 + Math.random() * 4 : 1.5 + Math.random() * 6;
+            particles.push({
+                x: cx, y: cy,
+                vx: Math.cos(a) * s,
+                vy: Math.sin(a) * s - (kind === "confetti" ? 4 : 2.5),
+                w: kind === "confetti" ? 3 + Math.random() * 3 : 3 + Math.random() * 4,
+                h: kind === "confetti" ? 5 + Math.random() * 4 : 3 + Math.random() * 4,
+                rot: Math.random() * 6.28,
+                vr: (Math.random() - 0.5) * 0.4,
+                color: colors[Math.floor(Math.random() * colors.length)],
+                life: 70 + Math.random() * 60,
+                kind: kind,
+                t: Math.random() * 100
+            });
+        }
+    }
+
+    function stepParticles() {
+        if (particles.length === 0) return;
+        const alive = [];
+        for (const p of particles) {
+            p.t += 1;
+            if (p.kind === "custom") {
+                p.vy += p.g; p.vx *= p.drag; p.vy *= p.drag;
+                p.w += p.grow; p.h += p.grow;
+                if (p.w < 0.5) p.life = 0;
+            } else if (p.kind === "confetti") {
+                p.vy = Math.min(p.vy + 0.12, 1.6);
+                p.vx = p.vx * 0.97 + Math.sin(p.t * 0.15) * 0.15;
+            } else {
+                p.vy += 0.25;
+                p.vx *= 0.99;
+            }
+            p.x += p.vx; p.y += p.vy; p.rot += p.vr;
+            p.life -= 1;
+            if (p.life > 0 && p.y < win.height + 10) alive.push(p);
+        }
+        particles = alive;
+        fx.requestPaint();
+    }
+
+    Canvas {
+        id: fx
+        anchors.fill: parent
+        z: 5
+        onPaint: {
+            const c = getContext("2d");
+            c.reset();
+            for (const p of win.particles) {
+                c.save();
+                let a = Math.min(1, p.life / 30) * (p.alpha === undefined ? 1 : p.alpha);
+                if (p.twinkle) a *= 0.5 + 0.5 * Math.sin(p.t * 0.25);
+                c.globalAlpha = a;
+                c.translate(p.x, p.y);
+                c.rotate(p.rot);
+                c.fillStyle = p.color;
+                if (p.shape === "circle") { c.beginPath(); c.arc(0, 0, p.w / 2, 0, 6.2832); c.fill(); }
+                else if (p.shape === "heart") {
+                    const r = p.w / 4;
+                    c.beginPath();
+                    c.arc(-r, -r * 0.4, r, 0, 6.2832); c.arc(r, -r * 0.4, r, 0, 6.2832); c.fill();
+                    c.beginPath(); c.moveTo(-2 * r, -r * 0.2); c.lineTo(2 * r, -r * 0.2); c.lineTo(0, 2.2 * r); c.closePath(); c.fill();
+                }
+                else c.fillRect(-p.w / 2, -p.h / 2, p.w, p.h);
+                c.restore();
+            }
+        }
+    }
+
+    // ---------- Il mini Claude ----------
+    Item {
+        id: claude
+        z: 10
+        property real px: 4
+        Behavior on px { NumberAnimation { duration: 180; easing.type: Easing.OutBack } }
+        property int rage: 0
+        property string angryColor: "#C8402C"
+        property real lastW: 0
+        property int dir: 1             // 1 = destra, -1 = sinistra
+        property bool walking: true
+        property int frame: 0
+        property bool blink: false
+        property real hop: 0
+        property real speed: 1.1
+        property string busy: ""        // "", "talk", "boom", "angry", "flower"
+        property real shake: 0
+        readonly property bool angry: ["angry", "chase", "carry"].indexOf(busy) >= 0
+        property real freeY: 0
+        property bool free: false          // posizione libera (non a terra)
+        property string mood: ""           // faccia durante i meme
+        property string bodyColor: ""      // colore forzato
+        property bool glasses: false
+        property real glassesOff: 0
+        property bool horns: false
+        property bool aura: false
+        property string pose: ""           // gesti da idol: wave, fingerheart, bigheart, peace
+        onPoseChanged: idolArms.requestPaint()
+        property bool flex: false          // posa da bodybuilder (numero 3)
+        property real pump: 0
+        onPumpChanged: if (flex) muscles.requestPaint()
+        onMoodChanged: sprite.requestPaint()
+        onBodyColorChanged: sprite.requestPaint()
+        readonly property bool facing: angry || busy === "preboom" || busy === "sixseven" || busy === "ask" || busy === "meme"   // guarda verso di te
+
+        width: 12 * px
+        height: 7 * px
+        x: 80
+        y: (free || busy === "chase" || busy === "carry" || busy === "sixseven") ? freeY : win.height - height - 2 - hop
+
+        transform: [
+            Scale { origin.x: claude.width / 2; xScale: claude.facing ? 1 : claude.dir },
+            Translate { x: claude.shake }
+        ]
+
+        onFrameChanged: { sprite.requestPaint(); if (pose === "wave") idolArms.requestPaint(); }
+        onBlinkChanged: sprite.requestPaint()
+        onBusyChanged: sprite.requestPaint()
+        onPxChanged: sprite.requestPaint()
+        onAngryColorChanged: sprite.requestPaint()
+        // quando cresce/rimpicciolisce resta centrato sul punto in cui si trova
+        onWidthChanged: {
+            if (busy === "sixseven") x = win.width / 2 - width / 2;
+            else if (lastW > 0) x = Math.max(0, Math.min(win.width - width, x - (width - lastW) / 2));
+            lastW = width;
+        }
+
+        Canvas {
+            id: sprite
+            anchors.fill: parent
+            renderStrategy: Canvas.Immediate
+            onPaint: {
+                const c = getContext("2d");
+                const p = claude.px;
+                c.reset();
+                c.fillStyle = claude.bodyColor !== "" ? claude.bodyColor : (claude.angry ? claude.angryColor : "#D97757");
+                c.fillRect(1 * p, 0, 10 * p, 5 * p);          // corpo
+                if (claude.busy === "sixseven") {             // manine six-seven, alternate
+                    const up = claude.frame === 0;
+                    c.fillRect(0, (up ? 0 : 3) * p, p, 2 * p);
+                    c.fillRect(11 * p, (up ? 3 : 0) * p, p, 2 * p);
+                } else {
+                    c.fillRect(0, 2 * p, p, 2 * p);           // braccia
+                    c.fillRect(11 * p, 2 * p, p, 2 * p);
+                }
+                const legs = claude.frame === 0
+                    ? [[2, 2], [4, 1], [7, 2], [9, 1]]
+                    : [[2, 1], [4, 2], [7, 1], [9, 2]];
+                for (const l of legs) c.fillRect(l[0] * p, 5 * p, p, l[1] * p);
+
+                c.fillStyle = "#141413";
+                if (claude.busy === "meme" && claude.mood !== "") {
+                    win.drawFace(c, p, claude.mood);
+                } else if (claude.angry) {
+                    // ti guarda dritto negli occhi, sopracciglia aggrottate
+                    c.fillRect(3 * p, 2 * p, p, 1.5 * p);
+                    c.fillRect(8 * p, 2 * p, p, 1.5 * p);
+                    c.fillRect(2 * p, 0.6 * p, p, p / 2);
+                    c.fillRect(3 * p, 1.1 * p, p, p / 2);
+                    c.fillRect(9 * p, 0.6 * p, p, p / 2);
+                    c.fillRect(8 * p, 1.1 * p, p, p / 2);
+                    c.fillRect(5 * p, 4 * p, 2 * p, p / 2);   // bocca storta
+                } else if (claude.busy === "sixseven") {
+                    // occhi felici ^ ^ e bocca aperta
+                    for (const ex of [3, 8]) {
+                        c.fillRect((ex - 0.5) * p, 2 * p, p / 2, p / 2);
+                        c.fillRect(ex * p, 1.5 * p, p / 2, p / 2);
+                        c.fillRect((ex + 0.5) * p, 2 * p, p / 2, p / 2);
+                    }
+                    c.fillRect(5 * p, 3.3 * p, 2 * p, p);
+                } else if (claude.busy === "ask") {
+                    // ti guarda, curioso
+                    c.fillRect(3 * p, 1 * p, p, 2 * p);
+                    c.fillRect(8 * p, 1 * p, p, 2 * p);
+                    c.fillRect(5.5 * p, 3.6 * p, p, p / 2);
+                } else if (claude.busy === "preboom") {
+                    // ti guarda dritto, rassegnato
+                    c.fillRect(3 * p, 1 * p, p, 2 * p);
+                    c.fillRect(8 * p, 1 * p, p, 2 * p);
+                    c.fillRect(5 * p, 4 * p, 2 * p, p / 2);   // bocca piatta
+                } else if (claude.blink) {
+                    c.fillRect(4 * p, 2 * p, p, p / 2);
+                    c.fillRect(8 * p, 2 * p, p, p / 2);
+                } else {
+                    c.fillRect(4 * p, 1 * p, p, 2 * p);
+                    c.fillRect(8 * p, 1 * p, p, 2 * p);
+                }
+            }
+        }
+
+        Rectangle {   // aura
+            z: -1
+            visible: claude.aura
+            anchors.centerIn: parent
+            width: claude.width * 1.7; height: claude.height * 2
+            radius: width / 2
+            color: "#FFE45C"
+            SequentialAnimation on opacity {
+                running: claude.aura; loops: Animation.Infinite
+                NumberAnimation { to: 0.6; duration: 150 }
+                NumberAnimation { to: 0.2; duration: 150 }
+            }
+        }
+        Canvas {      // braccia da idol
+            id: idolArms
+            visible: claude.pose !== ""
+            x: -5 * claude.px; y: -5 * claude.px
+            width: 22 * claude.px; height: 11 * claude.px
+            property real pp: claude.px
+            onPpChanged: requestPaint()
+            onPaint: {
+                const c = getContext("2d"); const p = claude.px;
+                c.reset();
+                const ox = 5 * p, oy = 5 * p;
+                const B = (x, y, w, h) => c.fillRect(ox + x * p, oy + y * p, w * p, h * p);
+                const pose = claude.pose;
+                const heart = (x, y, s, col) => {
+                    c.fillStyle = col;
+                    B(x, y, s, s); B(x + 2 * s, y, s, s);
+                    B(x - s * 0.5, y + s * 0.6, 4 * s, s);
+                    B(x, y + 1.4 * s, 3 * s, s);
+                    B(x + s, y + 2.2 * s, s, s * 0.8);
+                };
+                c.fillStyle = "#D97757";
+                if (pose === "bigheart") {
+                    // braccia sopra la testa a formare un cuore
+                    for (const [x, y] of [[-0.6, 1], [-1, 0], [-1, -1], [-0.6, -2], [0.2, -2.8], [1.2, -3.3], [2.4, -3.4], [3.6, -3.1], [4.6, -2.5], [5.4, -1.8]]) {
+                        B(x, y, 1.1, 1.1);
+                        B(11 - x, y, 1.1, 1.1);
+                    }
+                    heart(4.6, -4.6, 0.9, "#FF4F8B");
+                } else if (pose === "fingerheart") {
+                    B(11, 1.6, 1, 1.2); B(11.8, 0.6, 1, 1.2); B(12.3, -0.4, 1.1, 1.1);   // braccio alzato
+                    heart(13.4, -2.0, 0.55, "#FF4F8B");                                    // cuoricino tra le dita
+                } else if (pose === "peace") {
+                    B(11, 1.6, 1, 1.2); B(11.6, 0.6, 1, 1.1); B(11.2, -0.3, 1.2, 1);      // mano vicino all'occhio
+                    B(11.1, -1.4, 0.4, 1.2); B(12.0, -1.4, 0.4, 1.2);                     // V
+                } else if (pose === "wave") {
+                    const up = claude.frame === 0;
+                    B(-0.4, 1.4, 1, 1.2); B(-1.2, 0.4, 1, 1.2);
+                    B(up ? -2.0 : -1.2, -0.7, 1.1, 1.2);                                   // manina che saluta
+                }
+            }
+        }
+        Canvas {      // bicipiti enormi
+            id: muscles
+            visible: claude.flex
+            x: -5 * claude.px; y: -4 * claude.px
+            width: 22 * claude.px; height: 10 * claude.px
+            property real pp: claude.px
+            onPpChanged: requestPaint()
+            onVisibleChanged: requestPaint()
+            onPaint: {
+                const c = getContext("2d"); const p = claude.px;
+                c.reset();
+                const ox = 5 * p, oy = 4 * p;
+                const b = 1.0 + 0.55 * claude.pump;            // gonfiore del bicipite
+                for (const side of [-1, 1]) {
+                    // asse: spalla del Claude -> fuori -> avambraccio su
+                    const sx = side < 0 ? ox : ox + 12 * p;    // bordo esterno del corpo
+                    const X = (dx) => sx + side * dx * p;
+                    c.fillStyle = "#D97757";
+                    c.fillRect(Math.min(X(0), X(3.2)), oy + 2.2 * p, 3.2 * p, 1.5 * p);   // braccio
+                    c.fillRect(Math.min(X(2.2), X(3.6)), oy - 1.6 * p, 1.4 * p, 4.6 * p); // avambraccio
+                    c.fillRect(Math.min(X(2.0), X(3.8)), oy - 2.6 * p, 1.8 * p, 1.4 * p); // pugno
+                    c.beginPath();                                                          // bicipite
+                    c.ellipse(X(1.5) - 1.3 * b * p, oy + 2.4 * p - 1.7 * b * p, 2.6 * b * p, 1.9 * b * p);
+                    c.fill();
+                    c.fillStyle = "#E8956F";                                                // riflesso
+                    c.fillRect(X(1.3) - 0.3 * p, oy + 2.4 * p - 1.2 * b * p, 0.6 * p, 0.35 * p);
+                    c.fillStyle = "#B85A3C";                                                // vene
+                    c.fillRect(X(2.6) - 0.1 * p, oy - 0.6 * p, 0.2 * p, 1.6 * p);
+                }
+            }
+        }
+        SequentialAnimation {
+            id: pumpAnim; loops: Animation.Infinite
+            NumberAnimation { target: claude; property: "pump"; to: 1; duration: 260; easing.type: Easing.OutQuad }
+            PauseAnimation { duration: 350 }
+            NumberAnimation { target: claude; property: "pump"; to: 0.2; duration: 220; easing.type: Easing.InQuad }
+        }
+        Canvas {      // occhiali da sole
+            id: shades
+            visible: claude.glasses
+            width: claude.width; height: claude.height
+            y: -claude.glassesOff
+            property real pp: claude.px
+            onPpChanged: requestPaint()
+            onVisibleChanged: requestPaint()
+            onPaint: {
+                const c = getContext("2d"); const p = claude.px;
+                c.reset();
+                c.fillStyle = "#0B0B0B";
+                c.fillRect(2 * p, 1 * p, 3 * p, 1.6 * p);
+                c.fillRect(7 * p, 1 * p, 3 * p, 1.6 * p);
+                c.fillRect(5 * p, 1.2 * p, 2 * p, 0.4 * p);
+                c.fillStyle = "#FFFFFF";
+                c.fillRect(2.4 * p, 1.2 * p, 0.6 * p, 0.4 * p);
+                c.fillRect(7.4 * p, 1.2 * p, 0.6 * p, 0.4 * p);
+            }
+        }
+        Canvas {      // corna
+            visible: claude.horns
+            width: claude.width; height: 2 * claude.px
+            y: -height + 1
+            property real pp: claude.px
+            onPpChanged: requestPaint()
+            onVisibleChanged: requestPaint()
+            onPaint: {
+                const c = getContext("2d"); const p = claude.px;
+                c.reset();
+                c.fillStyle = "#2A0A0A";
+                for (const hx of [2, 9]) {
+                    c.beginPath();
+                    c.moveTo(hx * p, height); c.lineTo((hx + 1.2) * p, height); c.lineTo((hx + (hx < 5 ? -0.4 : 1.6)) * p, 0);
+                    c.closePath(); c.fill();
+                }
+            }
+        }
+        NumberAnimation { id: glassesAnim; target: claude; property: "glassesOff"; from: 60; to: 0; duration: 700; easing.type: Easing.OutBounce }
+        SequentialAnimation {
+            id: swayAnim; loops: Animation.Infinite
+            NumberAnimation { target: claude; property: "rotation"; to: 7; duration: 1100; easing.type: Easing.InOutSine }
+            NumberAnimation { target: claude; property: "rotation"; to: -7; duration: 1100; easing.type: Easing.InOutSine }
+        }
+        NumberAnimation { id: levitate; target: claude; property: "freeY"; duration: 1500; easing.type: Easing.InOutSine }
+        NumberAnimation { id: peekAnim; target: claude; property: "x"; duration: 700; easing.type: Easing.OutQuad }
+        NumberAnimation {
+            id: fallAnim; target: claude; property: "hop"; to: 0
+            duration: 800; easing.type: Easing.OutBounce
+            onFinished: { claude.busy = ""; claude.walking = true; }
+        }
+
+        MouseArea {
+            anchors.fill: parent
+            enabled: !win.fullInput
+            cursorShape: Qt.PointingHandCursor
+            onPressed: (m) => {
+                win.pressX = claude.x + m.x; win.pressY = claude.y + m.y;
+                if (claude.busy === "") { claude.walking = false; holdTimer.restart(); }
+            }
+            onReleased: {
+                if (claude.busy === "kame") win.kameRelease();
+                else if (holdTimer.running) { holdTimer.stop(); win.react(win.pressX, win.pressY); }
+                else if (claude.busy !== "") win.react(win.pressX, win.pressY);
+            }
+        }
+
+        SequentialAnimation {
+            id: hopAnim
+            NumberAnimation { target: claude; property: "hop"; to: 18; duration: 180; easing.type: Easing.OutQuad }
+            NumberAnimation { target: claude; property: "hop"; to: 0;  duration: 220; easing.type: Easing.InQuad }
+        }
+        NumberAnimation {
+            id: dropIn
+            target: claude; property: "hop"; from: 240; to: 0
+            duration: 900; easing.type: Easing.OutBounce
+            onFinished: claude.busy = ""
+        }
+    }
+
+    // simbolo di rabbia
+    Text {
+        z: 11
+        visible: claude.angry
+        text: "💢"
+        font.pixelSize: claude.busy === "angry" ? 18 + claude.rage * 5 : 34
+        x: claude.x + claude.width - font.pixelSize / 3
+        y: claude.y - font.pixelSize
+        SequentialAnimation on scale {
+            running: claude.angry; loops: Animation.Infinite
+            NumberAnimation { to: 1.3; duration: 300 }
+            NumberAnimation { to: 1.0; duration: 300 }
+        }
+    }
+
+    // BOOM
+    Text {
+        id: boomText
+        z: 12
+        text: "BOOM!"
+        font.pixelSize: 26; font.bold: true; font.family: "monospace"
+        color: "#F5A623"
+        style: Text.Outline; styleColor: "#141413"
+        opacity: 0
+        property real cx: 0
+        x: cx - width / 2
+        y: win.height - 90
+        SequentialAnimation {
+            id: boomAnim
+            ParallelAnimation {
+                NumberAnimation { target: boomText; property: "opacity"; from: 1; to: 1; duration: 10 }
+                NumberAnimation { target: boomText; property: "scale"; from: 0.3; to: 1.4; duration: 250; easing.type: Easing.OutBack }
+            }
+            PauseAnimation { duration: 500 }
+            NumberAnimation { target: boomText; property: "opacity"; to: 0; duration: 400 }
+        }
+    }
+
+    // fiore
+    Item {
+        id: flower
+        z: 9
+        width: 5 * 4; height: 8 * 4
+        visible: false
+        scale: 0
+        x: claude.dir > 0 ? claude.x + claude.width + 2 : claude.x - width - 2
+        y: win.height - height - 6
+        Canvas {
+            anchors.fill: parent
+            onPaint: {
+                const c = getContext("2d");
+                const p = 4;
+                c.fillStyle = "#4CAF50";
+                c.fillRect(2 * p, 3 * p, p, 5 * p);           // stelo
+                c.fillRect(3 * p, 5 * p, p, p);               // foglia
+                c.fillStyle = "#FF6FB5";
+                c.fillRect(2 * p, 0, p, p);                    // petali
+                c.fillRect(1 * p, 1 * p, p, p);
+                c.fillRect(3 * p, 1 * p, p, p);
+                c.fillRect(2 * p, 2 * p, p, p);
+                c.fillRect(0, 1 * p, p, p);
+                c.fillRect(4 * p, 1 * p, p, p);
+                c.fillStyle = "#FFD23F";
+                c.fillRect(2 * p, 1 * p, p, p);               // centro
+            }
+        }
+        NumberAnimation on scale { id: flowerGrow; running: false; from: 0; to: 1; duration: 350; easing.type: Easing.OutBack }
+        SequentialAnimation on rotation {
+            running: flower.visible; loops: Animation.Infinite
+            NumberAnimation { to: 8; duration: 400 }
+            NumberAnimation { to: -8; duration: 400 }
+        }
+    }
+
+    // fumetto
+    Rectangle {
+        id: bubble
+        z: 60
+        visible: false
+        property string msg: ""
+        color: "#FAF9F5"
+        border.color: "#141413"; border.width: 2
+        radius: 8
+        width: Math.min(260, Math.max(bubbleText.implicitWidth, claude.busy === "ask" ? 150 : 0) + 20)
+        height: bubbleText.implicitHeight + (claude.busy === "ask" ? 34 : 0) + 14
+        x: Math.max(4, Math.min(win.width - width - 4, claude.x + claude.width / 2 - width / 2))
+        y: Math.max(4, claude.y - height - 14)
+        Text {
+            id: bubbleText
+            anchors.horizontalCenter: parent.horizontalCenter
+            anchors.top: parent.top; anchors.topMargin: 7
+            width: Math.min(240, implicitWidth)
+            text: bubble.msg
+            wrapMode: Text.WordWrap
+            color: "#141413"
+            font.pixelSize: 13
+        }
+        Rectangle {
+            visible: claude.busy === "ask"
+            anchors.horizontalCenter: parent.horizontalCenter
+            anchors.bottom: parent.bottom; anchors.bottomMargin: 8
+            width: parent.width - 20; height: 26
+            radius: 5
+            color: "#FFFFFF"; border.color: "#D97757"; border.width: 2
+            TextInput {
+                id: numberInput
+                anchors.fill: parent; anchors.margins: 5
+                font.pixelSize: 14
+                color: "#141413"
+                maximumLength: 12
+                horizontalAlignment: TextInput.AlignHCenter
+                onAccepted: win.answer(text)
+                Keys.onEscapePressed: win.answer(null)
+            }
+        }
+        Rectangle {   // codina
+            width: 10; height: 10; rotation: 45
+            color: "#FAF9F5"; border.color: "#141413"; border.width: 2
+            x: Math.max(8, Math.min(bubble.width - 18, claude.x + claude.width / 2 - bubble.x - 5))
+            y: bubble.height - 6
+            z: -1
+        }
+    }
+
+    function say(msg, ms) {
+        bubble.msg = msg;
+        bubble.visible = true;
+        bubbleHide.interval = ms;
+        bubbleHide.restart();
+    }
+
+    // ---------- Azioni al clic ----------
+    property string nextAction: "ask"
+
+    function react(cx, cy) {
+        if (win.fullInput) return;
+        if (claude.busy === "angry") {   // cliccarlo mentre è arrabbiato non è una buona idea
+            claude.rage = Math.min(claude.rage + 1, 12);
+            if (claude.rage >= 12) { startChase(cx, cy); return; }
+            claude.px = 4 + claude.rage * 1.2;
+            claude.angryColor = Qt.hsla(Math.random(), 0.75 + Math.random() * 0.25, 0.4 + Math.random() * 0.25, 1).toString();
+            const lines = [
+                ["Grrr.", "Non. Toccarmi.", "Ti ho visto."],
+                ["SMETTILA.", "Ho detto BASTA.", "Ultimo avvertimento."],
+                ["GRRRRAAAH!", "ADESSO BASTA!!", "SONO ENORME E FURIOSO!!!"]
+            ][Math.min(2, Math.floor((claude.rage - 1) / 4))];
+            say(lines[Math.floor(Math.random() * lines.length)], 1800);
+            shakeBurst.restart();
+            angryEnd.restart();      // altri 5 secondi di rabbia dall'ultimo clic
+            return;
+        }
+        if (claude.busy !== "") return;
+        hopAnim.stop(); claude.hop = 0;
+        claude.walking = false;
+        claude.frame = 0;
+        resume.stop();
+        // azione forzata una volta sola (poi torna casuale)
+        const forced = { fact: 0, boom: 1, angry: 2, flower: 3, sixseven: 4, ask: 5, idol: 6 }[win.nextAction];
+        win.nextAction = "";
+        const r = forced !== undefined ? forced : Math.floor(Math.random() * 7);
+        if (r === 0) doFact();
+        else if (r === 1) doBoom();
+        else if (r === 2) doAngry();
+        else if (r === 3) doFlower();
+        else if (r === 4) doSixSeven();
+        else if (r === 5) doAsk();
+        else doIdol();
+    }
+
+    function poof(cx, cy) {
+        spawn(25, cx, cy, ["#DDDDDD", "#BBBBBB", "#FFFFFF"], "boom");
+    }
+
+    // ---------- SIX SEVENNN ----------
+    function doSixSeven() {
+        poof(claude.x + claude.width / 2, claude.y + claude.height / 2);
+        claude.busy = "sixseven";
+        claude.px = 8;
+        claude.x = win.width / 2 - 6 * 8;
+        claude.freeY = win.height / 2 - 3.5 * 8;
+        poof(win.width / 2, win.height / 2);
+        sixText.text = "SIX";
+        sixSeq.restart();
+    }
+
+    Text {
+        id: sixText
+        z: 30
+        visible: claude.busy === "sixseven"
+        font.pixelSize: 44; font.bold: true; font.family: "monospace"
+        color: "#FFD23F"
+        style: Text.Outline; styleColor: "#141413"
+        x: win.width / 2 - width / 2
+        y: win.height / 2 - 3.5 * 8 - height - 20
+        rotation: claude.frame === 0 ? -6 : 6
+    }
+
+    SequentialAnimation {
+        id: sixSeq
+        NumberAnimation { target: sixText; property: "scale"; from: 0.2; to: 1.2; duration: 200; easing.type: Easing.OutBack }
+        PauseAnimation { duration: 450 }
+        ScriptAction { script: sixText.text = "SIX SEVENNN" }
+        NumberAnimation { target: sixText; property: "scale"; from: 0.6; to: 1.4; duration: 220; easing.type: Easing.OutBack }
+        PauseAnimation { duration: 900 }
+        ScriptAction { script: sixText.text = "SIX SEVENNNNN 🤲" }
+        NumberAnimation { target: sixText; property: "scale"; from: 1.0; to: 1.6; duration: 250; easing.type: Easing.OutBack }
+        PauseAnimation { duration: 1200 }
+        ScriptAction {
+            script: {
+                poof(win.width / 2, win.height / 2);
+                claude.busy = "drop";
+                claude.px = 4;
+                claude.lastW = 48;
+                claude.x = Math.random() * (win.width - 48);
+                claude.walking = true;
+                dropIn.restart();
+            }
+        }
+    }
+
+    // ---------- Ti chiede un numero ----------
+    function doAsk() {
+        claude.busy = "ask";
+        numberInput.text = "";
+        say("Dimmi un numero:", 20000);
+        askTimeout.restart();
+        Qt.callLater(() => numberInput.forceActiveFocus());
+    }
+
+    Timer { id: askTimeout; interval: 20000; onTriggered: win.answer(null) }
+
+    function answer(t) {
+        if (claude.busy !== "ask") return;
+        askTimeout.stop();
+        numberInput.focus = false;
+        const v = t === null ? null : t.trim();
+        if (v === "67") { startScare(); return; }
+        const memes = { "69": meme69, "420": meme420, "42": meme42, "404": meme404, "1337": meme1337,
+                        "9000": meme9000, "666": meme666, "777": meme777, "21": meme21, "3": meme3 };
+        if (memes[v]) { claude.busy = "meme"; memes[v](); return; }
+        if (v !== null && v.toLowerCase() === "poke") { claude.busy = "meme"; doPoke(); return; }
+        if (v !== null && v !== "" && !isNaN(Number(v))) { claude.busy = "meme"; numberJoke(v); return; }
+        claude.busy = "";
+        claude.walking = true;
+        say(v === null || v === "" ? "Va bene, tienitelo per te." : "\"" + v + "\" non è un numero. Bocciato.", 3000);
+        memeDone();
+    }
+
+    // ================= NUMERI MEME =================
+    function rnd(a, b) { return a + Math.random() * (b - a); }
+    function pick(arr) { return arr[Math.floor(Math.random() * arr.length)]; }
+
+    // --- timeline: lista di [ritardo_ms, funzione] eseguite in sequenza
+    property var tl: []
+    function run(steps) { tl = steps.slice(); tlTimer.stop(); tlTimer.interval = Math.max(1, tl[0][0]); tlTimer.restart(); }
+    Timer {
+        id: tlTimer
+        onTriggered: {
+            if (win.tl.length === 0) return;
+            const st = win.tl.shift();
+            st[1]();
+            if (win.tl.length > 0) { interval = Math.max(1, win.tl[0][0]); restart(); }
+        }
+    }
+
+    // --- facce
+    function drawFace(c, p, mood) {
+        const E = (x, y, w, h) => c.fillRect(x * p, y * p, w * p, h * p);
+        c.fillStyle = "#141413";
+        if (mood === "happy") {
+            for (const ex of [3, 8]) { E(ex - 0.5, 2, 0.5, 0.5); E(ex, 1.5, 0.5, 0.5); E(ex + 0.5, 2, 0.5, 0.5); }
+            E(5, 3.3, 2, 1);
+        } else if (mood === "idol") {
+            E(2.5, 2, 0.5, 0.5); E(3, 1.6, 0.5, 0.5); E(3.5, 2, 0.5, 0.5);   // occhiolino ^
+            E(8, 1, 1.2, 1.9);                                               // occhio aperto
+            c.fillStyle = "#FFFFFF"; E(8.2, 1.2, 0.4, 0.4);                  // luccichio
+            c.fillStyle = "#FF8FB1"; E(1.6, 3, 1.2, 0.6); E(9.2, 3, 1.2, 0.6); // guanciotte rosa
+            c.fillStyle = "#141413";
+            E(5, 3.6, 0.5, 0.4); E(5.5, 3.9, 0.5, 0.4); E(6, 3.6, 0.5, 0.4); E(6.5, 3.9, 0.5, 0.4); E(7, 3.6, 0.5, 0.4); // bocca "w"
+        } else if (mood === "chill") {
+            E(2.7, 1.6, 1.6, 0.35); E(7.7, 1.6, 1.6, 0.35);
+            E(3, 1.95, 1, 0.6); E(8, 1.95, 1, 0.6);
+            E(5, 3.7, 2, 0.4);
+        } else if (mood === "smug") {
+            E(2.8, 2, 1.4, 0.4); E(8, 1, 1, 2);
+            E(5.5, 3.8, 2, 0.4); E(7.4, 3.4, 0.5, 0.4);
+        } else if (mood === "sad") {
+            E(3, 1.9, 1, 1.3); E(8, 1.9, 1, 1.3);
+            E(2.3, 1.3, 0.7, 0.35); E(3.1, 0.9, 0.7, 0.35);
+            E(8.2, 0.9, 0.7, 0.35); E(9.0, 1.3, 0.7, 0.35);
+            E(5, 3.9, 2, 0.4); E(4.6, 4.25, 0.5, 0.4); E(6.9, 4.25, 0.5, 0.4);
+        } else if (mood === "evil") {
+            E(2, 0.6, 1, 0.5); E(3, 1.1, 1, 0.5); E(9, 0.6, 1, 0.5); E(8, 1.1, 1, 0.5);
+            E(2.5, 3.2, 7, 1.2);
+            c.fillStyle = "#FF2A2A"; E(3, 1.7, 1, 1); E(8, 1.7, 1, 1);
+            c.fillStyle = "#F4F1E8";
+            for (let i = 0; i < 6; i++) E(2.8 + i * 1.1, 3.2, 0.5, 0.45);
+        } else if (mood === "power") {
+            E(2, 0.6, 1, 0.5); E(3, 1.1, 1, 0.5); E(9, 0.6, 1, 0.5); E(8, 1.1, 1, 0.5);
+            E(3, 1.9, 1, 1.2); E(8, 1.9, 1, 1.2);
+            E(4.5, 3.6, 3, 0.9);
+        } else {   // normal, guarda verso di te
+            E(3, 1, 1, 2); E(8, 1, 1, 2);
+        }
+    }
+
+    // --- emettitori di particelle
+    property string emitMode: ""
+    function emit(o) {
+        const d = { kind: "custom", rot: 0, vr: 0, t: 0, g: 0, drag: 1, grow: 0, alpha: 1, shape: "rect", vx: 0, vy: 0, w: 4, h: 4, life: 60 };
+        for (const k in o) d[k] = o[k];
+        particles.push(d);
+    }
+    Timer {
+        interval: 50; repeat: true; running: win.emitMode !== ""
+        onTriggered: {
+            const cx = claude.x + claude.width / 2;
+            const m = win.emitMode;
+            if (m === "smoke") {
+                win.emit({ x: cx + win.rnd(-8, 8), y: claude.y + 2, vx: win.rnd(-0.4, 0.4), vy: win.rnd(-1.0, -0.5), drag: 0.995,
+                           w: 7, h: 7, grow: 0.3, shape: "circle", alpha: 0.45, life: 100,
+                           color: win.pick(["#9CAF88", "#B8C4A8", "#CFCFCF"]) });
+            } else if (m === "stars") {
+                for (let i = 0; i < 2; i++)
+                    win.emit({ x: win.rnd(0, win.width), y: win.rnd(0, win.height * 0.85), w: 3, h: 3, shape: "circle",
+                               twinkle: true, life: 70, color: win.pick(["#FFFFFF", "#FFF3B0", "#B3E5FC"]) });
+            } else if (m === "sparks") {
+                for (let i = 0; i < 3; i++)
+                    win.emit({ x: cx + win.rnd(-claude.width / 2, claude.width / 2), y: claude.y + claude.height,
+                               vy: win.rnd(-5, -2), w: 2, h: 7, life: 40, color: win.pick(["#FFE45C", "#FFFFFF", "#FFC83D"]) });
+            } else if (m === "flames") {
+                for (let i = 0; i < 3; i++)
+                    win.emit({ x: cx + win.rnd(-90, 90), y: win.height - 2, vy: win.rnd(-3, -1.5), vx: win.rnd(-0.3, 0.3),
+                               w: 8, h: 8, grow: -0.12, life: 60, color: win.pick(["#FF3D00", "#FF9100", "#FFD600", "#B71C1C"]) });
+            } else if (m === "coins") {
+                for (let i = 0; i < 2; i++)
+                    win.emit({ x: win.rnd(0, win.width), y: -10, vy: win.rnd(1, 3), g: 0.15, w: 10, h: 10, shape: "circle",
+                               life: 400, color: win.pick(["#FFD23F", "#FFC107", "#FFE082"]) });
+            } else if (m === "hearts") {
+                win.emit({ x: cx + win.rnd(-70, 70), y: claude.y + win.rnd(-10, 20), vx: win.rnd(-0.4, 0.4), vy: win.rnd(-1.6, -0.8),
+                           w: win.rnd(10, 18), h: 10, shape: "heart", life: 80,
+                           color: win.pick(["#FF4F8B", "#FF8FB1", "#FFB3C7", "#E040FB", "#FFFFFF"]) });
+                if (Math.random() < 0.4)
+                    win.emit({ x: cx + win.rnd(-90, 90), y: claude.y + win.rnd(-60, 10), w: 3, h: 3, shape: "circle", twinkle: true,
+                               life: 40, color: win.pick(["#FFFFFF", "#FFF59D"]) });
+            } else if (m === "wind") {
+                for (let i = 0; i < 4; i++)
+                    win.emit({ x: claude.dir > 0 ? win.width + 20 : -20, y: win.rnd(0, win.height), vx: -claude.dir * win.rnd(25, 40),
+                               w: win.rnd(40, 110), h: 2, life: 60, alpha: 0.5, color: win.pick(["#FFFFFF", "#E1F5FE", "#B3E5FC"]) });
+                for (let i = 0; i < 2; i++)   // foglioline trascinate dal vento
+                    win.emit({ x: claude.dir > 0 ? win.width + 10 : -10, y: win.rnd(win.height * 0.3, win.height), vx: -claude.dir * win.rnd(12, 20),
+                               vy: win.rnd(-2, 1), vr: win.rnd(-0.4, 0.4), w: 6, h: 4, life: 120, color: win.pick(["#81C784", "#AED581", "#FFB74D"]) });
+            } else if (m === "matrix") {
+                matrixFx.requestPaint();
+            }
+        }
+    }
+
+    // --- effetti a tutto schermo
+    Rectangle {
+        id: dim
+        z: 2
+        anchors.fill: parent
+        color: "#0A0F2C"
+        opacity: 0
+        Behavior on opacity { NumberAnimation { duration: 500 } }
+    }
+    Rectangle {
+        id: redTint
+        z: 2
+        anchors.fill: parent
+        color: "#FF0000"
+        visible: false
+        SequentialAnimation on opacity {
+            running: redTint.visible; loops: Animation.Infinite
+            NumberAnimation { to: 0.35; duration: 400 }
+            NumberAnimation { to: 0.12; duration: 400 }
+        }
+    }
+    Canvas {
+        id: matrixFx
+        z: 3
+        anchors.fill: parent
+        visible: false
+        property bool clearNext: true
+        property var drops: []
+        onPaint: {
+            const c = getContext("2d");
+            if (clearNext) { c.reset(); clearNext = false; drops = []; }
+            const cols = Math.floor(width / 14);
+            if (drops.length !== cols) for (let i = 0; i < cols; i++) drops.push(Math.random() * -40);
+            c.fillStyle = "rgba(0,0,0,0.13)";
+            c.fillRect(0, 0, width, height);
+            c.font = "bold 14px monospace";
+            c.fillStyle = "#00FF66";
+            const chars = "01アイウエオカキクケコサシスセソ1337H4X0R$#@%";
+            for (let i = 0; i < cols; i++) {
+                c.fillText(chars[Math.floor(Math.random() * chars.length)], i * 14, drops[i] * 14);
+                if (drops[i] * 14 > height && Math.random() > 0.97) drops[i] = 0;
+                drops[i] += 1;
+            }
+        }
+    }
+
+    Text {
+        id: banner
+        z: 45
+        visible: false
+        font.pixelSize: 48; font.bold: true; font.family: "monospace"
+        style: Text.Outline; styleColor: "#141413"
+        x: win.width / 2 - width / 2
+        y: win.height * 0.28
+        NumberAnimation on scale { id: bannerPop; running: false; from: 0.3; to: 1; duration: 300; easing.type: Easing.OutBack }
+    }
+    function showBanner(t, col, size) {
+        banner.text = t; banner.color = col; banner.font.pixelSize = size;
+        banner.visible = true; bannerPop.restart();
+    }
+
+    Rectangle {   // finestra di errore 404
+        id: errBox
+        z: 40
+        visible: false
+        width: 380; height: 170
+        x: win.width / 2 - width / 2
+        y: win.height / 2 - height / 2
+        color: "#EDEDED"; border.color: "#5A5A5A"; border.width: 1
+        radius: 6
+        Rectangle {
+            width: parent.width; height: 28; radius: 6
+            color: "#C0392B"
+            Text { anchors.verticalCenter: parent.verticalCenter; x: 10; text: "⚠ Errore"; color: "white"; font.bold: true; font.pixelSize: 13 }
+            Text { anchors.verticalCenter: parent.verticalCenter; anchors.right: parent.right; anchors.rightMargin: 10; text: "✕"; color: "white"; font.pixelSize: 13 }
+        }
+        Column {
+            x: 18; y: 42; spacing: 6
+            Text { text: "404 — Claude non trovato"; font.pixelSize: 20; font.bold: true; color: "#141413" }
+            Text { text: "L'omino che cercavi è stato spostato,\nrinominato o non è mai esistito."; font.pixelSize: 13; color: "#333333" }
+        }
+        Rectangle {
+            anchors.right: parent.right; anchors.bottom: parent.bottom; anchors.margins: 12
+            width: 70; height: 26; radius: 4
+            color: "#DADADA"; border.color: "#888888"
+            Text { anchors.centerIn: parent; text: "OK"; font.pixelSize: 13; color: "#141413" }
+        }
+    }
+
+    Rectangle {   // slot machine
+        id: slot
+        z: 40
+        visible: false
+        width: 300; height: 130
+        x: win.width / 2 - width / 2
+        y: win.height * 0.3
+        radius: 14
+        color: "#6A1B9A"; border.color: "#FFD23F"; border.width: 4
+        property var reels: ["7", "7", "7"]
+        property var stopped: [false, false, false]
+        Row {
+            anchors.centerIn: parent; spacing: 12
+            Repeater {
+                model: 3
+                Rectangle {
+                    required property int index
+                    width: 76; height: 90; radius: 8; color: "#FFFFFF"
+                    Text {
+                        anchors.centerIn: parent
+                        text: slot.reels[index]
+                        font.pixelSize: 48; font.bold: true
+                        color: text === "7" ? "#D32F2F" : "#141413"
+                    }
+                }
+            }
+        }
+        Timer {
+            interval: 70; repeat: true; running: slot.visible
+            onTriggered: {
+                const r = slot.reels.slice();
+                for (let i = 0; i < 3; i++) if (!slot.stopped[i]) r[i] = win.pick(["🍒", "🍋", "🔔", "⭐", "💎", "7", "🍉"]);
+                slot.reels = r;
+            }
+        }
+    }
+    function stopReel(i) {
+        const st = slot.stopped.slice(); st[i] = true; slot.stopped = st;
+        const r = slot.reels.slice(); r[i] = "7"; slot.reels = r;
+    }
+
+    // --- chiusura comune di ogni meme
+    function finishMeme() {
+        tlTimer.stop(); tl = [];
+        emitMode = "";
+        swayAnim.stop(); claude.rotation = 0; claude.scale = 1;
+        levitate.stop(); peekAnim.stop();
+        redTint.visible = false;
+        matrixFx.visible = false;
+        dim.opacity = 0;
+        banner.visible = false;
+        errBox.visible = false;
+        slot.visible = false;
+        claude.glasses = false; claude.horns = false; claude.aura = false;
+        claude.flex = false; pumpAnim.stop(); claude.pump = 0;
+        claude.pose = "";
+        claude.bodyColor = ""; claude.mood = "";
+        claude.shake = 0;
+        claude.visible = true;
+        claude.px = 4;
+        if (claude.free) {
+            claude.hop = (win.height - 7 * 4 - 2) - claude.y;
+            claude.free = false;
+            claude.busy = "drop";
+            fallAnim.restart();
+        } else {
+            claude.busy = "";
+            claude.walking = true;
+        }
+        memeDone();
+    }
+
+    // --- i 9 meme (il 67 è il jumpscare)
+    function meme69() {
+        claude.mood = "smug";
+        run([
+            [10,   () => { claude.glasses = true; glassesAnim.restart(); }],
+            [800,  () => { say("nice.", 2600); showBanner("nice 😎", "#FFFFFF", 52); }],
+            [400,  () => hopAnim.restart()],
+            [500,  () => hopAnim.restart()],
+            [500,  () => hopAnim.restart()],
+            [1600, () => finishMeme()]
+        ]);
+    }
+
+    function meme420() {
+        claude.mood = "chill";
+        run([
+            [10,   () => { emitMode = "smoke"; swayAnim.restart(); }],
+            [700,  () => say("Broooo...", 2000)],
+            [2200, () => say("e se i cursori... fossero anche loro... dei puntatori? 🤯", 3400)],
+            [3600, () => say("...ho fame.", 2000)],
+            [2200, () => finishMeme()]
+        ]);
+    }
+
+    function meme42() {
+        claude.mood = "happy";
+        claude.freeY = claude.y;
+        claude.free = true;
+        run([
+            [10,   () => { dim.opacity = 0.65; emitMode = "stars"; levitate.to = claude.y - 150; levitate.restart(); }],
+            [1600, () => say("42.", 1500)],
+            [1700, () => say("La risposta alla domanda fondamentale sulla vita, l'universo e tutto quanto.", 3600)],
+            [3800, () => { claude.mood = "normal"; say("...ma qual era la domanda? 🤔", 2600); }],
+            [2800, () => finishMeme()]
+        ]);
+    }
+
+    function meme404() {
+        run([
+            [10,   () => { poof(claude.x + claude.width / 2, claude.y + claude.height / 2); claude.visible = false; errBox.visible = true; }],
+            [2800, () => {
+                claude.mood = "normal";
+                claude.free = true;
+                claude.x = errBox.x + errBox.width - claude.width - 6;
+                claude.freeY = errBox.y + errBox.height / 2 - claude.height / 2;
+                claude.visible = true;
+                peekAnim.to = errBox.x + errBox.width - claude.width * 0.3;
+                peekAnim.restart();
+            }],
+            [900,  () => say("...sono qui 👀", 2000)],
+            [2200, () => { errBox.visible = false; claude.mood = "happy"; say("Scherzetto! Trovato.", 1800); }],
+            [1900, () => finishMeme()]
+        ]);
+    }
+
+    function meme1337() {
+        claude.mood = "smug";
+        run([
+            [10,   () => { matrixFx.clearNext = true; matrixFx.visible = true; emitMode = "matrix"; claude.bodyColor = "#00C853"; claude.glasses = true; claude.glassesOff = 0; }],
+            [800,  () => showBanner("1337 H4X0R", "#00FF66", 56)],
+            [1000, () => say("h4ck3r m0d3: 0n.", 2200)],
+            [2400, () => say("Ho hackerato il tuo cestino. C'era solo spazzatura.", 3000)],
+            [3200, () => finishMeme()]
+        ]);
+    }
+
+    function meme9000() {
+        claude.mood = "power";
+        const grow = [];
+        for (let i = 0; i < 7; i++) grow.push([330, () => { claude.px += 1; }]);
+        run([
+            [10,   () => { claude.aura = true; emitMode = "sparks"; say("Livello di potenza...", 2200); }],
+        ].concat(grow).concat([
+            [300,  () => {
+                claude.bodyColor = "#FFC83D";
+                showBanner("IT'S OVER 9000!!!", "#FFD23F", 50);
+                spawn(50, claude.x + claude.width / 2, claude.y + claude.height / 2, ["#FFE45C", "#FFFFFF", "#FFC83D"], "boom");
+            }],
+            [2700, () => { claude.aura = false; emitMode = ""; claude.mood = "happy"; say("...scusa, mi sono fatto prendere.", 2200); }],
+            [2300, () => finishMeme()]
+        ]));
+    }
+
+    function meme666() {
+        claude.mood = "evil";
+        run([
+            [10,   () => { claude.bodyColor = "#8B1A1A"; claude.horns = true; redTint.visible = true; emitMode = "flames"; }],
+            [600,  () => say("HEHEHEHEHE", 2400)],
+            [2600, () => say("La tua anima ora è mia. Anche quella del cursore.", 3000)],
+            [3200, () => {
+                redTint.visible = false; claude.horns = false; emitMode = "";
+                claude.bodyColor = ""; claude.mood = "happy";
+                say("Scherzo! Sono un bravo assistente 😇", 2500);
+            }],
+            [2700, () => finishMeme()]
+        ]);
+    }
+
+    function meme777() {
+        claude.mood = "happy";
+        run([
+            [10,   () => { slot.stopped = [false, false, false]; slot.visible = true; say("Vediamo se è il mio giorno fortunato...", 1800); }],
+            [1500, () => stopReel(0)],
+            [600,  () => stopReel(1)],
+            [900,  () => stopReel(2)],
+            [250,  () => { showBanner("JACKPOT!", "#FFD23F", 60); emitMode = "coins"; hopAnim.restart(); }],
+            [500,  () => hopAnim.restart()],
+            [500,  () => hopAnim.restart()],
+            [1500, () => { emitMode = ""; say("Ho vinto! ...cosa ho vinto? 🎰", 2600); }],
+            [2700, () => finishMeme()]
+        ]);
+    }
+
+    // ---------- K-pop idol ----------
+    property real idolVoiceChance: 0.05    // probabilità che dica la prima frase ad alta voce
+    property bool forceVoice: false
+    Process { id: idolVoice }
+
+    readonly property var idolLines: [
+        { ko: "안녕하세요~!", it: "Ciao a tutti!", emo: "💖", pose: "wave" },
+        { ko: "사랑해요!", it: "Ti amo!", emo: "🫰", pose: "fingerheart" },
+        { ko: "우리 팬들 최고!", it: "I miei fan sono i migliori!", emo: "💕", pose: "bigheart" },
+        { ko: "화이팅!", it: "Forza, ce la puoi fare!", emo: "✌️", pose: "peace" },
+        { ko: "대박! 너무 귀여워~", it: "Pazzesco! Sei troppo carino~", emo: "🥺", pose: "fingerheart" },
+        { ko: "감사합니다~", it: "Grazie mille!", emo: "🙇", pose: "wave" }
+    ]
+
+    // una sola frase a caso, col suo gesto; ogni tanto la dice anche ad alta voce
+    function doIdol() {
+        const speak = forceVoice || Math.random() < idolVoiceChance;
+        forceVoice = false;
+        const l = pick(idolLines);
+        claude.busy = "meme";
+        claude.mood = "idol";
+        claude.px = 5;
+        claude.pose = l.pose;
+        emitMode = "hearts";
+        hopAnim.restart();
+        say(l.ko + " " + l.emo + "\n(" + l.it + ")", 3000);
+        if (speak) {
+            idolVoice.command = ["bash", "-c",
+                // voce kawaii: variante femminile acuta + tono alzato e vibrato con ffmpeg
+                "v=$(printf '%s\\n' f4 f5 Annie anika kaukovalta steph linda Alicia | shuf -n1); " +
+                "o=\"${XDG_RUNTIME_DIR:-/tmp}/miniclaude-kawaii.wav\"; " +
+                "espeak-ng -v \"ko+$v\" -p 99 -s $((155+RANDOM%25)) --stdout \"$1\" | " +
+                "ffmpeg -loglevel error -y -i - -af 'asetrate=22050*1.45,aresample=44100,atempo=0.85,vibrato=f=7:d=0.12,volume=1.3' \"$o\" && " +
+                "exec pw-play \"$o\"",
+                "idol", l.ko];
+            idolVoice.running = true;
+        }
+        run([[3200, () => finishMeme()]]);
+    }
+
+    // ---------- Battaglia "poke": lanci la ball, il cursore si trasforma e balla ----------
+    property string battleText: ""
+    property int battleChars: 0
+    property string enemyMode: "idle"     // idle, scared, run
+    property bool battleInput: false      // durante la scelta il menu è cliccabile
+    property string danceName: ""
+    property int danceBeat: 0
+    Timer {
+        interval: 28; repeat: true
+        running: battle.visible && win.battleChars < win.battleText.length
+        onTriggered: win.battleChars += 1
+    }
+    function btext(t) { battleText = t; battleChars = 0; }
+
+    function doPoke() {
+        bubble.visible = false;
+        claude.visible = false;
+        battle.opacity = 1;
+        enemy.x = -enemy.width; enemy.scale = 1; enemy.visible = true;
+        cursorMon.x = win.width; cursorMon.visible = true;
+        dancer.visible = false; danceName = "";
+        pokeBall.visible = false; pokeBall.rotation = 0;
+        enemyMode = "idle"; enemy.requestPaint();
+        battleMenu.visible = false;
+        btext("");
+        run([
+            [10,   () => battleIntro.restart()],
+            [650,  () => { battle.visible = true; enemyIn.restart(); cursorIn.restart(); }],
+            [900,  () => btext("Un CLAUDE selvatico appare!")],
+            [1900, () => btext("Vai, CURSORE!")],
+            [1500, () => {
+                btext("Cosa deve fare CURSORE?");
+                battleMenu.visible = true;
+                battleInput = true;
+                pokeTimeout.restart();
+            }]
+        ]);
+    }
+    Timer { id: pokeTimeout; interval: 15000; onTriggered: win.throwBall() }   // se non clicchi, lancia da solo
+
+    function throwBall() {
+        if (!battleInput) return;
+        battleInput = false;
+        pokeTimeout.stop();
+        battleMenu.visible = false;
+        const sx = cursorMon.x + cursorMon.width * 0.6, sy = cursorMon.y + 20;
+        const ex = enemy.x + enemy.width / 2 - pokeBall.width / 2, ey = enemy.y + enemy.height * 0.45;
+        pokeBall.x = sx; pokeBall.y = sy;
+        throwX.to = ex; throwUp.to = Math.min(sy, ey) - 220; throwDown.to = ey;
+        run([
+            [10,   () => { btext("CURSORE lancia la BALL!"); pokeBall.visible = true; throwAnim.restart(); }],
+            [760,  () => {
+                flash.opacity = 0.7; flashFade.restart();
+                spawn(30, pokeBall.x + 14, pokeBall.y + 14, ["#FFFFFF", "#FF5252", "#FFF59D"], "boom");
+                enemyAbsorb.restart();
+            }],
+            [350,  () => { ballDrop.to = win.height * 0.38 + 6; ballDrop.restart(); enemy.visible = false; }],
+            [600,  () => wobble.restart()],
+            [700,  () => wobble.restart()],
+            [700,  () => wobble.restart()],
+            [800,  () => { btext("Preso! CLAUDE è stato catturato!"); spawn(25, pokeBall.x + 14, pokeBall.y, ["#FFF59D", "#FFFFFF"], "confetti"); }],
+            [1700, () => btext("CURSORE è così felice che... si sta trasformando?!")],
+            [1600, () => {
+                poof(cursorMon.x + cursorMon.width / 2, cursorMon.y + cursorMon.height / 2);
+                spawn(20, cursorMon.x + cursorMon.width / 2, cursorMon.y + cursorMon.height / 2, ["#FFFFFF", "#B3E5FC"], "confetti");
+                cursorMon.visible = false;
+                danceName = pick(["braccia", "giravolta", "passetto", "dab"]);
+                danceBeat = 0;
+                dancer.visible = true;
+                dancer.requestPaint();
+                btext({ braccia: "CURSORE balla la danza delle braccine!", giravolta: "CURSORE fa le giravolte della vittoria!",
+                        passetto: "CURSORE fa il passetto laterale!", dab: "CURSORE... fa il dab. Nel 2026." }[danceName]);
+            }],
+            [4400, () => {
+                danceName = "";
+                dancer.requestPaint();
+                enemy.visible = true; enemy.scale = 1;
+                enemy.x = pokeBall.x + 14 - enemy.width / 2;
+                enemyMode = "scared"; enemy.requestPaint();
+                pokeBall.visible = false;
+                spawn(30, pokeBall.x + 14, pokeBall.y + 14, ["#FFFFFF", "#FF5252"], "boom");
+                btext("Oh no! CLAUDE è uscito dalla BALL!");
+            }],
+            [1900, () => { btext("CLAUDE: \"Bel balletto. Ciao!\""); }],
+            [1300, () => { enemyMode = "run"; enemy.requestPaint(); enemyRun.restart(); }],
+            [1500, () => battleOut.restart()],
+            [450,  () => { battle.visible = false; dancer.visible = false; finishMeme(); }]
+        ]);
+    }
+
+    // ritmo del balletto
+    Timer {
+        interval: 260; repeat: true
+        running: win.danceName !== ""
+        onTriggered: { win.danceBeat += 1; dancer.requestPaint(); }
+    }
+
+    Rectangle {   // transizione a strisce prima della battaglia
+        id: battleFlash
+        z: 80
+        anchors.fill: parent
+        color: "#000000"
+        opacity: 0
+        visible: opacity > 0.01
+        SequentialAnimation {
+            id: battleIntro
+            loops: 3
+            NumberAnimation { target: battleFlash; property: "opacity"; to: 1; duration: 90 }
+            NumberAnimation { target: battleFlash; property: "opacity"; to: 0; duration: 110 }
+        }
+    }
+
+    Item {
+        id: battle
+        z: 70
+        anchors.fill: parent
+        visible: false
+        NumberAnimation on opacity { id: battleOut; running: false; to: 0; duration: 400 }
+
+        Rectangle {
+            anchors.fill: parent
+            gradient: Gradient {
+                GradientStop { position: 0.0; color: "#CFEFFF" }
+                GradientStop { position: 0.55; color: "#E8F8D8" }
+                GradientStop { position: 1.0; color: "#B7E39A" }
+            }
+        }
+        // pedane
+        Rectangle { x: win.width * 0.58; y: win.height * 0.38; width: win.width * 0.3; height: 70; radius: height / 2; color: "#9ACD7A"; border.color: "#6FA552"; border.width: 4 }
+        Rectangle { x: win.width * 0.06; y: win.height * 0.68; width: win.width * 0.34; height: 80; radius: height / 2; color: "#9ACD7A"; border.color: "#6FA552"; border.width: 4 }
+
+        // Claude selvatico
+        Canvas {
+            id: enemy
+            property real p: 14
+            width: 12 * p; height: 8 * p
+            y: win.height * 0.38 + 35 - 7 * p
+            property int fr: claude.frame
+            onFrChanged: if (win.enemyMode === "run") requestPaint()
+            onPaint: {
+                const c = getContext("2d");
+                const p = enemy.p;
+                const E = (x, y, w, h) => c.fillRect(x * p, (y + 1) * p, w * p, h * p);
+                c.reset();
+                const run = win.enemyMode === "run";
+                c.fillStyle = "#D97757";
+                E(1, 0, 10, 5); E(0, 2, 1, 2); E(11, 2, 1, 2);
+                const legs = run && enemy.fr === 1 ? [[2, 1], [4, 2], [7, 1], [9, 2]] : [[2, 2], [4, 1], [7, 2], [9, 1]];
+                for (const l of legs) E(l[0], 5, 1, run ? l[1] : 2);
+                c.fillStyle = "#141413";
+                if (run) { E(8, 1, 1, 2); E(10, 1, 0.8, 2); }          // di profilo, guarda dove scappa
+                else if (win.enemyMode === "scared") {
+                    E(2.8, 1, 1.4, 1.6); E(7.8, 1, 1.4, 1.6);
+                    c.fillStyle = "#FFFFFF"; E(3.2, 1.4, 0.5, 0.5); E(8.2, 1.4, 0.5, 0.5);
+                    c.fillStyle = "#141413"; E(5.3, 3.4, 1.4, 1);
+                    c.fillStyle = "#4FC3F7"; E(10.2, -0.6, 0.6, 1); E(10.05, 0.2, 0.9, 0.6);   // goccia di sudore
+                } else { E(3, 1, 1, 2); E(8, 1, 1, 2); }
+            }
+            NumberAnimation on x { id: enemyIn; running: false; to: win.width * 0.73 - 6 * 14; duration: 650; easing.type: Easing.OutCubic }
+            NumberAnimation on x { id: enemyRun; running: false; to: win.width + 40; duration: 550; easing.type: Easing.InQuad }
+        }
+
+        // il tuo "pokémon": il CURSORE
+        Canvas {
+            id: cursorMon
+            width: 150; height: 230
+            y: win.height * 0.68 + 40 - height
+            onPaint: {
+                const c = getContext("2d");
+                c.reset();
+                c.save(); c.scale(11, 11);
+                c.beginPath();
+                c.moveTo(1, 1); c.lineTo(1, 16); c.lineTo(5, 12); c.lineTo(8, 18);
+                c.lineTo(10, 17); c.lineTo(7, 11); c.lineTo(12, 11); c.closePath();
+                c.fillStyle = "#FFFFFF"; c.fill();
+                c.lineWidth = 0.6; c.strokeStyle = "#141413"; c.stroke();
+                c.restore();
+            }
+            NumberAnimation on x { id: cursorIn; running: false; to: win.width * 0.23 - 75; duration: 650; easing.type: Easing.OutCubic }
+        }
+
+        // la ball
+        Canvas {
+            id: pokeBall
+            z: 5
+            width: 28; height: 28
+            visible: false
+            onPaint: {
+                const c = getContext("2d");
+                c.reset();
+                c.lineWidth = 2.5; c.strokeStyle = "#141413";
+                c.beginPath(); c.arc(14, 14, 12, Math.PI, 0); c.closePath(); c.fillStyle = "#E53935"; c.fill(); c.stroke();
+                c.beginPath(); c.arc(14, 14, 12, 0, Math.PI); c.closePath(); c.fillStyle = "#FAFAFA"; c.fill(); c.stroke();
+                c.beginPath(); c.moveTo(2, 14); c.lineTo(26, 14); c.stroke();
+                c.beginPath(); c.arc(14, 14, 4, 0, 6.2832); c.fillStyle = "#FAFAFA"; c.fill(); c.stroke();
+            }
+            ParallelAnimation {
+                id: throwAnim
+                NumberAnimation { id: throwX; target: pokeBall; property: "x"; duration: 720 }
+                SequentialAnimation {
+                    NumberAnimation { id: throwUp; target: pokeBall; property: "y"; duration: 360; easing.type: Easing.OutQuad }
+                    NumberAnimation { id: throwDown; target: pokeBall; property: "y"; duration: 360; easing.type: Easing.InQuad }
+                }
+                NumberAnimation { target: pokeBall; property: "rotation"; from: 0; to: 900; duration: 720 }
+            }
+            NumberAnimation { id: ballDrop; target: pokeBall; property: "y"; duration: 450; easing.type: Easing.OutBounce }
+            SequentialAnimation {
+                id: wobble
+                NumberAnimation { target: pokeBall; property: "rotation"; to: -28; duration: 120 }
+                NumberAnimation { target: pokeBall; property: "rotation"; to: 28; duration: 200 }
+                NumberAnimation { target: pokeBall; property: "rotation"; to: 0; duration: 120 }
+            }
+        }
+        NumberAnimation { id: enemyAbsorb; target: enemy; property: "scale"; to: 0; duration: 260; easing.type: Easing.InBack }
+
+        // l'omino in cui si trasforma il cursore
+        Canvas {
+            id: dancer
+            visible: false
+            property real p: 13
+            width: 14 * p; height: 15 * p
+            x: win.width * 0.23 - width / 2
+            y: win.height * 0.68 + 40 - height
+            onPaint: {
+                const c = getContext("2d");
+                const p = dancer.p;
+                c.reset();
+                const b = win.danceBeat, d = win.danceName, odd = b % 2 === 1;
+                let dx = 0, dy = 0, flip = false;
+                let arms = "down", legs = "together", headX = 0;
+                if (d === "braccia") { arms = odd ? "up" : "down"; dy = odd ? -1 : 0; }
+                else if (d === "giravolta") { arms = "out"; flip = odd; dy = b % 4 === 1 ? -1.2 : 0; legs = odd ? "apart" : "together"; }
+                else if (d === "passetto") { arms = odd ? "out" : "down"; legs = odd ? "apart" : "together"; dx = (b % 4 < 2) ? -1.5 : 1.5; }
+                else if (d === "dab") { arms = (b % 4 < 2) ? "dabL" : "dabR"; headX = (b % 4 < 2) ? -0.6 : 0.6; dy = odd ? -0.5 : 0; }
+                c.save();
+                if (flip) { c.translate(width, 0); c.scale(-1, 1); }
+                const R = (x, y, w, h) => c.fillRect((x + dx) * p, (y + dy + 1.5) * p, w * p, h * p);
+                // testa (con la punta del cursore come ciuffo)
+                c.fillStyle = "#FFFFFF";
+                R(5.5 + headX, 0, 3, 3);
+                c.fillStyle = "#141413";
+                R(5.5 + headX, -0.6, 0.6, 0.6); R(6.1 + headX, -1.0, 0.6, 0.6);
+                R(6.0 + headX, 1, 0.5, 0.6); R(7.5 + headX, 1, 0.5, 0.6);     // occhi
+                R(6.4 + headX, 2.1, 1.2, 0.4);                                 // sorriso
+                c.fillStyle = "#37474F";
+                R(6.2, 3.2, 1.6, 4.8);                                         // corpo
+                if (arms === "up") { R(4.8, 0.6, 1, 3.2); R(8.2, 0.6, 1, 3.2); }
+                else if (arms === "down") { R(4.8, 3.6, 1, 3.2); R(8.2, 3.6, 1, 3.2); }
+                else if (arms === "out") { R(3.2, 3.6, 3, 1); R(7.8, 3.6, 3, 1); }
+                else if (arms === "dabL") { R(2, 1, 1, 1); R(3, 2, 1, 1); R(4, 3, 2.2, 1); R(7.8, 3, 1, 1); R(7, 2, 1, 1); R(6.2, 1.6, 0.9, 0.9); }
+                else if (arms === "dabR") { R(11, 1, 1, 1); R(10, 2, 1, 1); R(7.8, 3, 2.2, 1); R(5.2, 3, 1, 1); R(6, 2, 1, 1); R(6.9, 1.6, 0.9, 0.9); }
+                if (legs === "together") { R(6.2, 8, 0.7, 3.4); R(7.1, 8, 0.7, 3.4); }
+                else { R(5.6, 8, 0.8, 1.6); R(4.9, 9.6, 0.8, 1.8); R(7.6, 8, 0.8, 1.6); R(8.3, 9.6, 0.8, 1.8); }
+                c.restore();
+            }
+        }
+
+        component HpBox: Rectangle {
+            property string name: ""
+            property string lv: ""
+            property real hp: 1
+            property bool showNum: false
+            width: 330; height: showNum ? 92 : 72
+            radius: 10
+            color: "#FBF8EC"; border.color: "#3A3A3A"; border.width: 4
+            Text { x: 16; y: 8; text: parent.name; font.pixelSize: 20; font.bold: true; font.family: "monospace"; color: "#2A2A2A" }
+            Text { anchors.right: parent.right; anchors.rightMargin: 16; y: 8; text: parent.lv; font.pixelSize: 18; font.bold: true; font.family: "monospace"; color: "#2A2A2A" }
+            Text { x: 40; y: 40; text: "PS"; font.pixelSize: 13; font.bold: true; color: "#E08A00" }
+            Rectangle {
+                x: 70; y: 42; width: parent.width - 90; height: 12; radius: 6; color: "#555555"
+                Rectangle { x: 2; y: 2; height: 8; radius: 4; width: (parent.width - 4) * parent.parent.hp; color: "#4CD964" }
+            }
+            Text { visible: parent.showNum; anchors.right: parent.right; anchors.rightMargin: 18; y: 60; text: "42/ 42"; font.pixelSize: 16; font.bold: true; font.family: "monospace"; color: "#2A2A2A" }
+        }
+        HpBox { x: win.width * 0.08; y: win.height * 0.1; name: "CLAUDE"; lv: "Lv67"; visible: win.enemyMode !== "run" || enemyRun.running }
+        HpBox { x: win.width * 0.6; y: win.height * 0.57; name: "CURSORE"; lv: "Lv3"; showNum: true }
+
+        // riquadro di testo + menu
+        Rectangle {
+            x: 16; y: win.height - height - 16
+            width: win.width - 32; height: 150
+            radius: 14
+            color: "#2E4A6B"; border.color: "#1A2A3D"; border.width: 4
+            Rectangle {
+                anchors.fill: parent; anchors.margins: 10; radius: 8
+                color: "#FBF8EC"
+                Text {
+                    x: 26; y: 22
+                    width: parent.width * (battleMenu.visible ? 0.5 : 0.9)
+                    wrapMode: Text.WordWrap
+                    text: win.battleText.substring(0, win.battleChars)
+                    font.pixelSize: 30; font.family: "monospace"; color: "#2A2A2A"
+                }
+            }
+            Rectangle {
+                id: battleMenu
+                visible: false
+                anchors.right: parent.right; anchors.top: parent.top; anchors.bottom: parent.bottom
+                width: parent.width * 0.4
+                radius: 12
+                color: "#FBF8EC"; border.color: "#3A3A3A"; border.width: 4
+                Text {
+                    anchors.centerIn: parent
+                    text: (ballHover.containsMouse ? "▶ " : "  ") + "LANCIA BALL"
+                    font.pixelSize: 30; font.bold: true; font.family: "monospace"; color: "#C62828"
+                }
+                MouseArea {
+                    id: ballHover
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    enabled: win.battleInput
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: win.throwBall()
+                }
+            }
+        }
+    }
+
+    function meme3() {
+        claude.mood = "smug";
+        run([
+            [10,   () => { claude.px = 6; claude.flex = true; pumpAnim.restart(); say("Tre? Come i chili che sollevi tu.", 2200); }],
+            [2300, () => { showBanner("💪 I MIEI  vs  I TUOI 🤏", "#FFFFFF", 34); say("I tuoi bicipiti li ho cercati col microscopio. 🔬", 2400); }],
+            [2500, () => { claude.mood = "happy"; say("Dai, domani palestra insieme. 🏋️", 1800); }],
+            [1900, () => finishMeme()]
+        ]);
+    }
+
+    function meme21() {
+        claude.mood = "normal";
+        run([
+            [10,   () => say("Quanto fa 9 + 10?", 2000)],
+            [2200, () => { claude.mood = "smug"; say("Facile.", 1200); }],
+            [1400, () => showBanner("9 + 10 = 21", "#FFFFFF", 54)],
+            [1500, () => { showBanner("✓ CORRETTO", "#4CAF50", 54); claude.mood = "happy"; hopAnim.restart(); }],
+            [500,  () => hopAnim.restart()],
+            [1200, () => say("Non ho studiato matematica per niente.", 2400)],
+            [2600, () => finishMeme()]
+        ]);
+    }
+
+    // --- tutti gli altri numeri: uno scherzo col numero
+    function isPrime(n) {
+        if (n < 2) return false;
+        for (let i = 2; i * i <= n; i++) if (n % i === 0) return false;
+        return true;
+    }
+    function talkJoke(lines, mood) {
+        claude.mood = mood;
+        const steps = [];
+        lines.forEach((l, i) => steps.push([i === 0 ? 10 : 2500, () => say(l, 2400)]));
+        steps.push([2600, () => finishMeme()]);
+        run(steps);
+    }
+    function numberJoke(v) {
+        const n = Number(v);
+        const isInt = Number.isInteger(n);
+        if (n === 0) return talkJoke(["Zero.", "Il nulla. Sto contemplando il vuoto... 🧘"], "chill");
+        if (v === "66" || v === "68") return talkJoke([v + "...", "Ci sei andato vicino. Fin troppo vicino. 👀"], "smug");
+        if (n < 0) return talkJoke([v + "? Un numero negativo?", "Che pessimismo. Ora sono triste anch'io."], "sad");
+        if (!isInt) return talkJoke([v + "... con la virgola?", "Troppo elegante per me. Torna con un intero."], "smug");
+        if (n > 1e6) return talkJoke([v + "?!", "Calmati. È più dei miei parametri. Quasi."], "happy");
+        if (n <= 10) {   // conta fino a n saltellando
+            claude.mood = "happy";
+            const steps = [[10, () => say("Conto fino a " + n + "!", 1200)]];
+            for (let i = 1; i <= n; i++) steps.push([i === 1 ? 1200 : 420, () => { say(String(i), 500); hopAnim.restart(); }]);
+            steps.push([700, () => { claude.mood = "smug"; say("Fatto. Applausi, prego. 👏", 2200); }]);
+            steps.push([2400, () => finishMeme()]);
+            return run(steps);
+        }
+        const opts = [
+            () => {
+                claude.mood = "happy";
+                run([
+                    [10,   () => say("Faccio " + n + " salti!", 1400)],
+                    [1200, () => hopAnim.restart()],
+                    [500,  () => hopAnim.restart()],
+                    [500,  () => hopAnim.restart()],
+                    [700,  () => { claude.mood = "sad"; say("...gli altri " + (n - 3) + " te li devo.", 2400); }],
+                    [2600, () => finishMeme()]
+                ]);
+            },
+            () => talkJoke([n + "?", "È esattamente il numero di schede che hai aperte nel browser. Lo so. 👁️"], "smug"),
+            () => talkJoke([n + ".", "Il numero di volte che oggi ho finto di capire una regex."], "chill"),
+            () => talkJoke([n + " secondi.", "È quanto ci metti a uscire da vim. Moltiplicato per " + n + "."], "smug"),
+            () => talkJoke(["Ok, " + n + ".", "Ho appena spostato " + n + " pixel a caso sul tuo schermo. Trovali."], "smug")
+        ];
+        if (isPrime(n)) opts.push(() => talkJoke([n + " è un numero primo!", "Come me: unico e indivisibile."], "happy"));
+        if (n % 2 === 0) opts.push(() => talkJoke([n + " è pari.", "Tipo noi due: pari e patta. 🤝"], "happy"));
+        pick(opts)();
+    }
+
+    // ================= DEMO e comandi esterni =================
+    // qs ipc --pid <pid> call miniclaude number 420
+    // qs ipc --pid <pid> call miniclaude demo
+    property var demoQueue: []
+    property int demoTotal: 0
+    property bool demoOn: false
+
+    function resetAll() {
+        scareSeq.stop(); sixSeq.stop(); boomDelay.stop(); respawn.stop(); flowerPop.stop();
+        angryEnd.stop(); askTimeout.stop(); giveBack.stop();
+        dropIn.stop(); fallAnim.stop(); hopAnim.stop();
+        flower.visible = false;
+        win.scareOn = false; win.cursorHidden = false; scareDim.opacity = 0;
+        claude.rage = 0; claude.angryColor = "#C8402C";
+        claude.free = false; claude.hop = 0;
+        const d = demoOn; demoOn = false;    // evita che finishMeme faccia ripartire la demo
+        finishMeme();
+        demoOn = d;
+        claude.busy = ""; claude.walking = false;
+    }
+
+    function forceNumber(n) {
+        resetAll();
+        claude.walking = false;
+        claude.busy = "ask";
+        say("Dimmi un numero:", 20000);
+        numberInput.text = String(n);
+        forceTimer.value = String(n);
+        forceTimer.restart();
+    }
+    Timer { id: forceTimer; interval: 1100; property string value: ""; onTriggered: win.answer(value) }
+
+    function startDemo() {
+        demoQueue = ["69", "420", "42", "404", "1337", "9000", "666", "777", "21", "7", "13", "-3", "3.14", "67"];
+        demoTotal = demoQueue.length;
+        demoOn = true;
+        demoNext();
+    }
+    function demoNext() {
+        if (!demoOn) return;
+        if (demoQueue.length === 0) { demoOn = false; return; }
+        const n = demoQueue[0];
+        demoQueue = demoQueue.slice(1);
+        demoCaption.text = "DEMO " + (demoTotal - demoQueue.length) + "/" + demoTotal + "  ·  numero: " + n;
+        forceNumber(n);
+    }
+    function memeDone() { if (demoOn) demoTimer.restart(); }
+    Timer { id: demoTimer; interval: 2200; onTriggered: win.demoNext() }
+
+    Text {
+        id: demoCaption
+        z: 200
+        visible: win.demoOn
+        x: win.width / 2 - width / 2
+        y: 50
+        font.pixelSize: 20; font.bold: true; font.family: "monospace"
+        color: "#FFFFFF"
+        style: Text.Outline; styleColor: "#141413"
+    }
+
+    IpcHandler {
+        target: "miniclaude"
+        function number(n: string): void { win.forceNumber(n); }
+        function demo(): void { win.startDemo(); }
+        function stop(): void { win.demoOn = false; win.resetAll(); claude.walking = true; }
+        function kame(): void { win.startKame(); kameAuto.restart(); }
+        function idol(): void { win.resetAll(); win.doIdol(); }
+        function poke(): void { win.forceNumber("poke"); }
+        function spawn(): void { win.spawnClaude(); }
+        function keeho(): void { win.spawnKeeho(); }
+        function sam(): void { win.spawnSam(); }
+        function clear(): void { win.clearCrowd(); }
+        function plats(): string { return JSON.stringify(win.plats) + " folla=" + win.crowd.length; }
+        function pokeBall(): void { win.throwBall(); }
+        function idolVoce(): void { win.resetAll(); win.forceVoice = true; win.doIdol(); }
+    }
+
+    // ================= KAMEHAMEHA =================
+    // Tieni premuto: carica. Lascia: spara, il contraccolpo lo fa volare via
+    // urlando come il Team Rocket; il Claude del portale lo fa riapparire.
+    property real pressX: 0
+    property real pressY: 0
+    Timer { id: holdTimer; interval: 450; onTriggered: win.startKame() }
+    Timer { id: kameAuto; interval: 2700; onTriggered: win.kameRelease() }   // solo per il comando IPC
+
+    readonly property real chargeFull: 2.4      // secondi di carica necessari
+    property real chargeT: 0
+    property bool kameReady: false
+    property real ballSize: 0
+    property real beamLen: 0
+    property real beamH: 0
+    property bool portalOn: false
+    property real portalAngle: 0
+    // volo via
+    property bool flying: false
+    property real flyStart: 0
+    property real flyX0: 0
+    property real flyY0: 0
+    property real flyX1: 0
+    property real flyY1: 0
+    readonly property int flyDur: 1500
+
+    function startKame() {
+        if (claude.busy !== "") return;
+        hopAnim.stop(); claude.hop = 0;
+        resume.stop();
+        claude.busy = "kame";
+        claude.walking = false;
+        claude.frame = 0;
+        claude.dir = (claude.x + claude.width / 2) < win.width / 2 ? 1 : -1;   // spara verso il lato con più spazio
+        chargeT = 0; kameReady = false;
+        ballSize = 4;
+        say("KA...", 5000);
+    }
+
+    function ballCX() {
+        if (claude.busy === "kame") return claude.dir > 0 ? claude.x - 2 : claude.x + claude.width + 2;
+        return claude.dir > 0 ? claude.x + claude.width + 2 : claude.x - 2;
+    }
+    function ballCY() { return claude.y + claude.height * 0.45; }
+
+    function kameRelease() {
+        if (claude.busy !== "kame") return;
+        if (chargeT < chargeFull) {          // rilasciato troppo presto: si sgonfia
+            claude.busy = "talk";
+            ballSize = 0;
+            spawn(12, ballCX(), ballCY(), ["#7FDBFF", "#FFFFFF"], "boom");
+            say(pick(["pff... non ero pronto.", "...ka-me-cosa? Riprova tenendo premuto.", "Mi hai interrotto sul più bello."]), 2400);
+            endTalk.restart();
+            return;
+        }
+        kameFire();
+    }
+
+    function kameFire() {
+        claude.busy = "kamefire";
+        say("HA!!!", 1200);
+        shakeBurst.restart();
+        ballSize = 0;
+        beamH = 24;
+        beamGrow.restart();
+        emitMode = "wind";
+        run([
+            [900,  () => win.blastOff()],
+            [flyDur, () => {          // scompare in lontananza con lo scintillio
+                flying = false;
+                claude.visible = false;
+                bubble.visible = false;
+                twinkle.x = flyX1 - twinkle.width / 2;
+                twinkle.y = flyY1 - twinkle.height / 2;
+                twinkleAnim.restart();
+            }],
+            [700,  () => { emitMode = ""; }],
+            [1100, () => { portalOn = true; portalOpenAnim.restart(); spawn(30, win.width / 2, win.height / 2, ["#B388FF", "#7C4DFF", "#7FDBFF"], "confetti"); }],
+            [700,  () => portalClaudeIn.restart()],
+            [700,  () => portalSay("Tranquillo, lo recupero io.", 1800)],
+            [1900, () => {
+                portalClaude.snapping = true; portalClaude.requestPaint();
+                portalSay("*SNAP* ✨", 1200);
+                flash.opacity = 0.85; flashFade.restart();
+                spawn(40, portalClaude.x + portalClaude.width, portalClaude.y + 4, ["#FFFFFF", "#FFF59D", "#B3E5FC"], "confetti");
+                // il nostro Claude riappare davanti al portale
+                claude.rotation = 0; claude.scale = 1;
+                claude.px = 4;
+                claude.free = true;
+                claude.x = win.width / 2 - 24;
+                claude.freeY = portal.y + portal.height + 6;
+                claude.mood = "happy";
+                claude.busy = "meme";
+                claude.visible = true;
+                poof(win.width / 2, claude.freeY + 14);
+            }],
+            [500,  () => { portalClaude.snapping = false; portalClaude.requestPaint(); say("SONO VIVO! 🎉", 1800); }],
+            [1500, () => portalSay("Prego. 👌", 1200)],
+            [1200, () => portalClaudeOut.restart()],
+            [400,  () => portalCloseAnim.restart()],
+            [450,  () => { portalOn = false; portalClaude.scale = 0; portal.scale = 0; finishMeme(); }]
+        ]);
+    }
+
+    function blastOff() {
+        beamShrink.restart();
+        claude.busy = "kamefly";
+        claude.mood = "";
+        claude.freeY = claude.y;
+        claude.free = true;
+        flyX0 = claude.x; flyY0 = claude.y;
+        // vola all'indietro e in alto, fino a un puntino nel cielo
+        flyX1 = claude.dir > 0 ? win.width * 0.1 : win.width * 0.9;
+        flyY1 = win.height * 0.08;
+        flyStart = Date.now();
+        flying = true;
+        say(pick(["CLAUDE SE NE VA DI NUOVOOOOO!", "STAVOLTA HO ESAGERATOOOOO!", "MI SONO SPARATO DA SOLOOOOO!", "NON FINISCE QUIIIIII!"]), flyDur);
+    }
+
+    NumberAnimation { id: beamGrow; target: win; property: "beamLen"; from: 0; to: win.width; duration: 320; easing.type: Easing.OutQuad }
+    NumberAnimation { id: beamShrink; target: win; property: "beamH"; to: 0; duration: 350; easing.type: Easing.InQuad }
+
+    function kameTick() {
+        const now = Date.now();
+        if (claude.busy === "kame") {
+            chargeT += 0.016;
+            const k = Math.min(1, chargeT / chargeFull);
+            ballSize = 6 + k * 34 + Math.sin(now / 60) * 2 * k;
+            const chant = ["KA...", "KA... ME...", "KA... ME... HA...", "KA... ME... HA... ME..."];
+            const idx = Math.min(3, Math.floor(chargeT / (chargeFull / 4)));
+            if (chargeT < chargeFull) { if (bubble.msg !== chant[idx]) say(chant[idx], 5000); }
+            else if (bubble.msg !== "(lascia per sparare!)") say("(lascia per sparare!)", 8000);
+            if (Math.random() < 0.6) {
+                const a = Math.random() * 6.283, r = 40 + Math.random() * 30;
+                emit({ x: ballCX() + Math.cos(a) * r, y: ballCY() + Math.sin(a) * r,
+                       vx: -Math.cos(a) * r / 14, vy: -Math.sin(a) * r / 14, life: 14,
+                       w: 3, h: 3, shape: "circle", color: pick(["#7FDBFF", "#FFFFFF", "#B3E5FC"]) });
+            }
+        }
+        if (claude.busy === "kamefire" && !beamShrink.running) beamH = 56 + Math.sin(now / 40) * 8;
+        if (flying) {
+            const t = Math.min(1, (now - flyStart) / flyDur);
+            const e = 1 - Math.pow(1 - t, 2);
+            claude.x = flyX0 + (flyX1 - flyX0) * e;
+            claude.freeY = flyY0 + (flyY1 - flyY0) * e - Math.sin(t * Math.PI) * 120;   // parabola
+            claude.scale = 1 - 0.92 * t;
+            claude.rotation += 18 * claude.dir * -1;
+        }
+        if (portalOn) { portalAngle += 0.06; portal.requestPaint(); }
+    }
+
+    function portalSay(t, ms) {
+        portalBubbleText.text = t;
+        portalBubble.visible = true;
+        portalBubbleHide.interval = ms;
+        portalBubbleHide.restart();
+    }
+    Timer { id: portalBubbleHide; onTriggered: portalBubble.visible = false }
+
+    // scintillio "ding!" quando sparisce nel cielo
+    Text {
+        id: twinkle
+        z: 55
+        text: "✦"
+        color: "#FFFFFF"
+        style: Text.Outline; styleColor: "#FFD23F"
+        font.pixelSize: 34
+        opacity: 0
+        SequentialAnimation {
+            id: twinkleAnim
+            ParallelAnimation {
+                NumberAnimation { target: twinkle; property: "opacity"; from: 0; to: 1; duration: 80 }
+                NumberAnimation { target: twinkle; property: "scale"; from: 0.2; to: 1.6; duration: 220; easing.type: Easing.OutBack }
+                NumberAnimation { target: twinkle; property: "rotation"; from: 0; to: 90; duration: 600 }
+            }
+            NumberAnimation { target: twinkle; property: "scale"; to: 0.6; duration: 180 }
+            NumberAnimation { target: twinkle; property: "scale"; to: 1.3; duration: 180 }
+            NumberAnimation { target: twinkle; property: "opacity"; to: 0; duration: 300 }
+        }
+    }
+
+    // sfera di energia
+    Rectangle {
+        z: 11
+        visible: win.ballSize > 1 && (claude.busy === "kame" || claude.busy === "kamefire")
+        width: win.ballSize; height: width; radius: width / 2
+        x: win.ballCX() - width / 2
+        y: win.ballCY() - height / 2
+        color: "#7FDBFF"
+        Rectangle { anchors.centerIn: parent; width: parent.width * 0.55; height: width; radius: width / 2; color: "#FFFFFF" }
+        Rectangle { z: -1; anchors.centerIn: parent; width: parent.width * 1.8; height: width; radius: width / 2; color: "#7FDBFF"; opacity: 0.3 }
+    }
+
+    // raggio
+    Item {
+        id: beam
+        z: 8
+        visible: win.beamH > 0.5
+        readonly property real startX: win.ballCX()
+        readonly property real len: Math.min(win.beamLen, claude.dir > 0 ? win.width - startX + 40 : startX + 40)
+        x: claude.dir > 0 ? startX : startX - len
+        y: win.ballCY() - win.beamH / 2
+        width: len
+        height: win.beamH
+        Rectangle {
+            anchors.fill: parent; anchors.margins: -parent.height * 0.35
+            radius: height / 2; color: "#7FDBFF"; opacity: 0.35
+        }
+        Rectangle {
+            anchors.fill: parent; radius: height / 2
+            gradient: Gradient {
+                GradientStop { position: 0.0; color: "#29B6F6" }
+                GradientStop { position: 0.35; color: "#E1F5FE" }
+                GradientStop { position: 0.5; color: "#FFFFFF" }
+                GradientStop { position: 0.65; color: "#E1F5FE" }
+                GradientStop { position: 1.0; color: "#29B6F6" }
+            }
+        }
+    }
+
+    // portale
+    Canvas {
+        id: portal
+        z: 50
+        visible: win.portalOn
+        width: 190; height: 250
+        x: win.width / 2 - width / 2
+        y: win.height / 2 - height / 2
+        scale: 0
+        onPaint: {
+            const c = getContext("2d");
+            c.reset();
+            const cx = width / 2, cy = height / 2;
+            const g = c.createRadialGradient(cx, cy, 5, cx, cy, width / 2);
+            g.addColorStop(0, "#0D0221"); g.addColorStop(0.6, "#2A0A5E"); g.addColorStop(1, "rgba(124,77,255,0)");
+            c.fillStyle = g;
+            c.beginPath(); c.ellipse(0, 0, width, height); c.fill();
+            for (let i = 0; i < 4; i++) {
+                c.strokeStyle = ["#B388FF", "#7C4DFF", "#7FDBFF", "#E040FB"][i];
+                c.lineWidth = 3;
+                c.setLineDash ? c.setLineDash([18, 10]) : 0;
+                c.save();
+                c.translate(cx, cy);
+                c.rotate(win.portalAngle * (i % 2 ? -1 : 1) + i);
+                c.scale(1, height / width);
+                c.beginPath();
+                c.arc(0, 0, width / 2 - 6 - i * 12, 0, 5.2);
+                c.stroke();
+                c.restore();
+            }
+        }
+        NumberAnimation on scale { id: portalOpenAnim; running: false; from: 0; to: 1; duration: 500; easing.type: Easing.OutBack }
+        NumberAnimation on scale { id: portalCloseAnim; running: false; to: 0; duration: 400; easing.type: Easing.InBack }
+    }
+
+    // il Claude che esce dal portale e schiocca le dita
+    Canvas {
+        id: portalClaude
+        z: 51
+        property real p: 9
+        property bool snapping: false
+        width: 12 * p; height: 7 * p
+        x: win.width / 2 - width / 2
+        y: win.height / 2 - height / 2 + 20
+        scale: 0
+        onPaint: {
+            const c = getContext("2d");
+            const p = portalClaude.p;
+            const E = (x, y, w, h) => c.fillRect(x * p, y * p, w * p, h * p);
+            c.reset();
+            c.fillStyle = "#D97757";
+            E(1, 0, 10, 5);
+            E(0, 2, 1, 2);                              // braccio sinistro
+            if (snapping) E(11, 0, 1, 2); else E(11, 1, 1, 3);   // braccio destro alzato per lo schiocco
+            for (const lx of [2, 4, 7, 9]) E(lx, 5, 1, 2);
+            c.fillStyle = "#141413";
+            if (snapping) {   // occhi chiusi soddisfatti
+                for (const ex of [3, 8]) { E(ex - 0.5, 2, 0.5, 0.5); E(ex, 1.5, 0.5, 0.5); E(ex + 0.5, 2, 0.5, 0.5); }
+            } else { E(3, 1, 1, 2); E(8, 1, 1, 2); }
+            E(5, 3.6, 2, 0.4);
+            if (snapping) {
+                c.fillStyle = "#FFF59D";
+                E(11.2, -0.2, 0.6, 0.6);
+            }
+        }
+        NumberAnimation on scale { id: portalClaudeIn; running: false; from: 0; to: 1; duration: 450; easing.type: Easing.OutBack }
+        NumberAnimation on scale { id: portalClaudeOut; running: false; to: 0; duration: 350; easing.type: Easing.InBack }
+    }
+
+    Rectangle {
+        id: portalBubble
+        z: 60
+        visible: false
+        color: "#FAF9F5"; border.color: "#141413"; border.width: 2; radius: 8
+        width: portalBubbleText.implicitWidth + 20; height: portalBubbleText.implicitHeight + 14
+        x: win.width / 2 - width / 2
+        y: portal.y - height - 6
+        Text { id: portalBubbleText; anchors.centerIn: parent; color: "#141413"; font.pixelSize: 14 }
+    }
+
+    Rectangle {
+        id: flash
+        z: 150
+        anchors.fill: parent
+        color: "#FFFFFF"
+        opacity: 0
+        visible: opacity > 0.01
+        NumberAnimation on opacity { id: flashFade; running: false; to: 0; duration: 350 }
+    }
+
+    // ================= FOLLA DI CLAUDE =================
+    // Mod+Shift+C ne spawna uno (senza limite), Mod+Shift+X li toglie tutti.
+    // Camminano sul fondo e sul bordo superiore delle finestre (le "pagine").
+    readonly property real gap: 16          // "gaps" di niri (layout.kdl)
+    property var crowd: []
+    property int crowdCount: 0              // per i binding (push non notifica)
+    property var plats: []                  // piattaforme: {x1, x2, y}
+    property var viewX: ({})                // scroll stimato di ogni workspace
+    property var crowdRegs: []              // zone cliccabili della folla
+    property int swapIdx: -1                // Claude della folla "prestato" al Claude principale
+
+    Component { id: crowdRegComp; Region { width: 48; height: 28 } }
+
+    // clic su un Claude della folla: si scambia di posto col Claude principale,
+    // così fa le stesse animazioni proprio lì dov'è
+    function crowdClick(i, cx, cy) {
+        const c = crowd[i];
+        if (!c) return;
+        if (c.skin !== "") {
+            // resta Keeho: saltino e cuoricini rosa
+            spawn(14, cx, cy - 6, ["#F7A8C4", "#FFD1E0", "#FFFFFF"], "confetti");
+            if (c.st === "walk") { c.st = "fall"; c.vy = -7; c.vx = 0; c.y -= 1; c.wasOn = false; }
+            return;
+        }
+        if (claude.busy !== "" || win.fullInput || win.battleInput || swapIdx >= 0 || c.st !== "walk") {
+            // il principale è occupato: un saltino di sorpresa
+            if (c.st === "walk") { c.st = "fall"; c.vy = -6; c.vx = 0; c.y -= 1; c.wasOn = false; }
+            return;
+        }
+        const ground = win.height - 2 - 28;
+        const tx = c.x, ty = c.y, tdir = c.dir;
+        c.x = claude.x; c.y = ground; c.dir = claude.dir; c.st = "walk"; c.pause = 0; c.wasOn = false;
+        hopAnim.stop(); claude.hop = 0;
+        claude.x = tx; claude.dir = tdir;
+        if (Math.abs(ty - ground) < 3) claude.free = false;
+        else { claude.freeY = ty; claude.free = true; }
+        swapIdx = i;
+        crowdTick();
+        react(cx, cy);
+    }
+    function swapBack() {
+        const i = swapIdx;
+        swapIdx = -1;
+        const c = crowd[i];
+        if (c) {
+            const tx = c.x;
+            c.x = claude.x; c.y = claude.y; c.dir = claude.dir;
+            c.st = "fall"; c.vy = 0; c.vx = 0; c.wasOn = false;
+            claude.x = Math.max(0, Math.min(win.width - claude.width, tx));
+        }
+        claude.free = false; claude.hop = 0;
+        crowdTick();
+    }
+    Connections {
+        target: claude
+        function onBusyChanged() {
+            if (claude.busy === "" && win.swapIdx >= 0)
+                Qt.callLater(() => { if (claude.busy === "" && win.swapIdx >= 0) win.swapBack(); });
+        }
+    }
+
+    function spawnClaude(opt) {
+        const o = opt || {};
+        crowd.push({
+            x: o.x !== undefined ? o.x : rnd(0, win.width - 48), y: o.y !== undefined ? o.y : -40,
+            vx: o.vx !== undefined ? o.vx : rnd(-1, 1), vy: o.vy || 0,
+            dir: Math.random() < 0.5 ? 1 : -1, st: "fall", speed: rnd(0.6, 1.5),
+            frame: 0, ft: 0, pause: 0, blink: 0, wasOn: false,
+            col: o.col ? o.col : o.skin ? "#D97757" : pick(["#D97757", "#D97757", "#D97757", "#E0855F", "#C96A4B", "#E89A73"]),
+            skin: o.skin || ""
+        });
+        crowdCount = crowd.length;
+        crowdRegs = crowdRegs.concat([crowdRegComp.createObject(win, { x: -100, y: -100 })]);
+        if (!o.skin) poof(crowd[crowd.length - 1].x + 24, 20);
+    }
+
+    // ---------- Photocard di Keeho ----------
+    property Region cardReg: Region { x: card.x; y: card.y; width: card.width; height: card.height }
+
+    // ---------- Spilla tonda di 312 (삼한이) ----------
+    property Region card2Reg: Region {
+        shape: RegionShape.Ellipse
+        x: card2.x; y: card2.y; width: card2.width; height: card2.height
+    }
+    function spawnSam() {
+        const cx = card2.x + card2.width / 2, cy = card2.y + 10;
+        spawn(22, cx, cy, ["#F7A8C4", "#C8F08A", "#FFFFFF", "#FF6B81", "#F6F07A"], "confetti");
+        const side = cx < win.width / 2 ? 1 : -1;
+        spawnClaude({ x: cx - 24, y: card2.y - 30, vx: side * rnd(1.5, 3.5), vy: -rnd(7, 10), skin: "312", col: "#9BDB5A" });
+    }
+
+    function spawnKeeho() {
+        const cx = card.x + card.width / 2, cy = card.y + 10;
+        spawn(22, cx, cy, ["#F7A8C4", "#FFD1E0", "#FFFFFF", "#E883A8"], "confetti");
+        // salta fuori dalla card verso il centro dello schermo
+        const side = card.x + card.width / 2 < win.width / 2 ? 1 : -1;
+        spawnClaude({ x: cx - 24, y: card.y - 30, vx: side * rnd(1.5, 3.5), vy: -rnd(7, 10), skin: "keeho" });
+    }
+    function clearCrowd() {
+        for (const c of crowd) poof(c.x + 24, c.y + 14);
+        crowd = [];
+        crowdCount = 0;
+        const old = crowdRegs;
+        crowdRegs = [];
+        for (const r of old) r.destroy();
+    }
+
+    // posizioni delle finestre da niri (ogni secondo)
+    Process {
+        id: platProc
+        command: ["sh", "-c", "printf '{\"w\":'; niri msg -j windows; printf ',\"ws\":'; niri msg -j workspaces; printf '}'"]
+        stdout: StdioCollector { onStreamFinished: win.updatePlats(this.text) }
+    }
+    Timer {
+        interval: 1000; repeat: true; triggeredOnStart: true
+        running: win.crowdCount > 0
+        onTriggered: platProc.running = true
+    }
+
+    function updatePlats(text) {
+        let d;
+        try { d = JSON.parse(text); } catch (e) { return; }
+        const ws = d.ws.find(w => w.is_focused);
+        if (!ws) { plats = []; return; }
+        const W = win.width, g = gap;
+        const wins = d.w.filter(w => w.workspace_id === ws.id);
+        const out = [];
+        // colonne del layout a scorrimento
+        const cols = {};
+        for (const w of wins) {
+            if (w.is_floating) continue;
+            const c = w.layout.pos_in_scrolling_layout[0];
+            (cols[c] = cols[c] || []).push(w);
+        }
+        const idx = Object.keys(cols).map(Number).sort((a, b) => a - b);
+        if (idx.length > 0) {
+            const colw = idx.map(c => Math.max(...cols[c].map(w => w.layout.tile_size[0])));
+            const pos = []; let acc = g;
+            for (let i = 0; i < idx.length; i++) { pos.push(acc); acc += colw[i] + g; }
+            // niri (center-focused-column "never") scorre il minimo per mostrare la colonna col focus
+            let vx = viewX[ws.id] !== undefined ? viewX[ws.id] : 0;
+            const tiled = wins.filter(w => !w.is_floating);
+            const ts = w => w.focus_timestamp ? w.focus_timestamp.secs * 1e9 + w.focus_timestamp.nanos : 0;
+            const fw = tiled.find(w => w.is_focused) || tiled.reduce((a, b) => ts(b) > ts(a) ? b : a, tiled[0]);
+            if (fw) {
+                const fi = idx.indexOf(fw.layout.pos_in_scrolling_layout[0]);
+                if (pos[fi] - vx < g) vx = pos[fi] - g;
+                if (pos[fi] + colw[fi] - vx > W - g) vx = pos[fi] + colw[fi] - (W - g);
+            }
+            const total = acc - g + g;          // fino al bordo destro dell'ultima colonna + gap
+            vx = Math.max(0, Math.min(vx, Math.max(0, total - W)));
+            const vxs = viewX; vxs[ws.id] = vx; viewX = vxs;
+            for (let i = 0; i < idx.length; i++) {
+                const sx = pos[i] - vx;
+                const rows = cols[idx[i]].slice().sort((a, b) => a.layout.pos_in_scrolling_layout[1] - b.layout.pos_in_scrolling_layout[1]);
+                // la colonna finisce a un gap dal fondo: si risale per trovare la cima
+                // (così si tiene conto della barra in alto, qualunque sia la sua altezza)
+                const colH = rows.reduce((a, w) => a + w.layout.tile_size[1], 0) + g * (rows.length - 1);
+                let y = win.height - g - colH;
+                for (const w of rows) {
+                    out.push({ x1: sx, x2: sx + w.layout.tile_size[0], y: y });
+                    y += w.layout.tile_size[1] + g;
+                }
+            }
+        }
+        // finestre flottanti: niri dà la posizione esatta
+        for (const w of wins) {
+            const tp = w.layout.tile_pos_in_workspace_view;
+            if (w.is_floating && tp) out.push({ x1: tp[0], x2: tp[0] + w.layout.tile_size[0], y: tp[1] });
+        }
+        out.push({ x1: card.x + 4, x2: card.x + card.width - 4, y: card.y });
+        out.push({ x1: card2.x + card2.width * 0.3, x2: card2.x + card2.width * 0.7, y: card2.y + 4 });
+        plats = out.map(p => ({ x1: Math.max(0, p.x1), x2: Math.min(W, p.x2), y: p.y })).filter(p => p.x2 - p.x1 > 30 && p.y > 0 && p.y < win.height - 40);
+    }
+
+    function supportAt(cx, foot) {
+        for (const p of plats) if (cx >= p.x1 && cx <= p.x2 && Math.abs(foot - p.y) < 3) return p;
+        return null;
+    }
+
+    function crowdTick() {
+        if (crowd.length === 0) return;
+        const H = 28, Wd = 48, ground = win.height - 2;
+        for (const c of crowd) {
+            const cx = c.x + Wd / 2;
+            if (c.st === "fall") {
+                const prevFoot = c.y + H;
+                c.vy = Math.min(c.vy + 0.45, 14);
+                c.y += c.vy; c.x += c.vx;
+                if (c.x < 0) { c.x = 0; c.vx = Math.abs(c.vx); }
+                if (c.x > win.width - Wd) { c.x = win.width - Wd; c.vx = -Math.abs(c.vx); }
+                const foot = c.y + H;
+                if (c.vy > 0) {
+                    let landY = null;
+                    for (const p of plats)
+                        if (cx >= p.x1 && cx <= p.x2 && prevFoot <= p.y + 1 && foot >= p.y) { landY = p.y; break; }
+                    if (landY === null && foot >= ground) landY = ground;
+                    if (landY !== null) { c.y = landY - H; c.vy = 0; c.vx = 0; c.st = "walk"; }
+                }
+                continue;
+            }
+            // camminata
+            c.ft += 1;
+            if (c.pause > 0) { c.pause -= 1; }
+            else {
+                c.x += c.dir * c.speed;
+                if (c.ft % 9 === 0) c.frame = 1 - c.frame;
+            }
+            if (Math.random() < 0.004) c.pause = 40 + Math.floor(Math.random() * 90);
+            if (Math.random() < 0.003) c.dir = -c.dir;
+            if (c.blink > 0) c.blink -= 1; else if (Math.random() < 0.006) c.blink = 8;
+            const foot = c.y + H;
+            const onGround = Math.abs(foot - ground) < 3;
+            if (onGround) {
+                if (c.x < 0) { c.x = 0; c.dir = 1; }
+                if (c.x > win.width - Wd) { c.x = win.width - Wd; c.dir = -1; }
+                // ogni tanto un super salto sopra una finestra
+                if (plats.length > 0 && Math.random() < 0.0015) {
+                    const p = pick(plats);
+                    const h = foot - p.y + 30;
+                    c.vy = -Math.sqrt(2 * 0.45 * h);
+                    const t = (-c.vy / 0.45) + Math.sqrt(2 * 30 / 0.45);
+                    c.vx = ((p.x1 + p.x2) / 2 - cx) / t;
+                    c.st = "fall";
+                    c.y -= 1;
+                }
+                c.wasOn = true;
+                continue;
+            }
+            const sup = supportAt(c.x + Wd / 2, foot);
+            if (sup) {
+                c.wasOn = true;
+                if (c.x + Wd / 2 < 2 || c.x + Wd / 2 > win.width - 2) c.dir = -c.dir;
+            } else if (c.wasOn && supportAt(c.x + Wd / 2 - c.dir * c.speed * 2, foot) && Math.random() < 0.6) {
+                // arrivato al bordo della finestra: torna indietro...
+                c.x -= c.dir * c.speed * 2; c.dir = -c.dir;
+            } else {
+                // ...oppure si butta giù (o la finestra è sparita)
+                c.st = "fall"; c.vy = 0; c.vx = c.dir * c.speed; c.wasOn = false;
+            }
+        }
+        // aggiorna solo posizione e stato dei Claude (niente ridisegno)
+        for (let i = 0; i < crowd.length; i++) {
+            const it = crowdRep.itemAt(i);
+            if (!it) continue;
+            const c = crowd[i];
+            it.x = c.x; it.y = c.y;
+            it.dir = c.dir;
+            it.frame = (c.st === "walk" && c.pause === 0) ? c.frame : 0;
+            it.blink = c.blink > 0;
+            it.falling = c.st === "fall";
+            const r = crowdRegs[i];
+            if (r && (r.x !== Math.round(c.x) || r.y !== Math.round(c.y))) { r.x = Math.round(c.x); r.y = Math.round(c.y); }
+        }
+    }
+
+    Item {
+        id: card
+        z: 8
+        width: 230; height: 230
+        x: 16
+        y: win.height - height - 16
+        property bool dragging: false
+        property real offX: 0
+        property real offY: 0
+        scale: dragging ? 1.08 : (cardMa.pressed ? 0.96 : 1)
+        rotation: dragging ? -3 : 0
+        Behavior on scale { NumberAnimation { duration: 140; easing.type: Easing.OutBack } }
+        Behavior on rotation { NumberAnimation { duration: 140 } }
+
+        // ombra
+        Rectangle { x: 5; y: 7; width: parent.width - 6; height: parent.height - 6; radius: 10; color: "#000000"; opacity: 0.28 }
+
+        // nastro rosa a pieghe
+        Canvas {
+            id: ribbon
+            anchors.fill: parent
+            renderTarget: Canvas.FramebufferObject
+            onPaint: {
+                const ctx = getContext("2d");
+                const W = width, H = height, b = 18;   // larghezza nastro
+                ctx.clearRect(0, 0, W, H);
+                // base del nastro con bordo esterno a smerlo
+                ctx.fillStyle = "#F4A3C0";
+                ctx.fillRect(4, 4, W - 8, H - 8);
+                const step = 7;
+                for (let t = 4; t <= W - 4; t += step) {
+                    for (const [x, y] of [[t, 4], [t, H - 4], [4, t], [W - 4, t]]) {
+                        ctx.beginPath(); ctx.arc(x, y, 3.6, 0, Math.PI * 2); ctx.fill();
+                    }
+                }
+                // pieghe: spicchi scuri e chiari che si aprono verso l'esterno
+                function pleats(x0, y0, x1, y1, ox, oy) {
+                    const len = Math.hypot(x1 - x0, y1 - y0), n = Math.floor(len / step);
+                    const ux = (x1 - x0) / len, uy = (y1 - y0) / len;
+                    for (let i = 0; i < n; i++) {
+                        const a = i * step, m = a + step / 2, e = a + step;
+                        // punto interno (stretto) -> bordo esterno (largo)
+                        const ix = x0 + ux * m, iy = y0 + uy * m;
+                        ctx.fillStyle = "#E37FA3";
+                        ctx.beginPath();
+                        ctx.moveTo(ix - ux * 1, iy - uy * 1);
+                        ctx.lineTo(ix + ux * 1, iy + uy * 1);
+                        ctx.lineTo(x0 + ux * e + ox * b, y0 + uy * e + oy * b);
+                        ctx.lineTo(x0 + ux * m + ox * b, y0 + uy * m + oy * b);
+                        ctx.closePath(); ctx.fill();
+                        ctx.fillStyle = "#FBC9DA";
+                        ctx.beginPath();
+                        ctx.moveTo(ix - ux * 0.6, iy - uy * 0.6);
+                        ctx.lineTo(x0 + ux * (a + 1) + ox * b, y0 + uy * (a + 1) + oy * b);
+                        ctx.lineTo(x0 + ux * (a + 2.5) + ox * b, y0 + uy * (a + 2.5) + oy * b);
+                        ctx.closePath(); ctx.fill();
+                    }
+                }
+                pleats(b, b, W - b, b, 0, -1);
+                pleats(b, H - b, W - b, H - b, 0, 1);
+                pleats(b, b, b, H - b, -1, 0);
+                pleats(W - b, b, W - b, H - b, 1, 0);
+                // angoli: piccolo fiocco a ventaglio
+                for (const [cx, cy] of [[b, b], [W - b, b], [b, H - b], [W - b, H - b]]) {
+                    for (let k = 0; k < 6; k++) {
+                        const a0 = k * Math.PI / 3, a1 = a0 + Math.PI / 6;
+                        ctx.fillStyle = k % 2 ? "#E37FA3" : "#FBC9DA";
+                        ctx.beginPath(); ctx.moveTo(cx, cy);
+                        ctx.arc(cx, cy, 9, a0, a1); ctx.closePath(); ctx.fill();
+                    }
+                    ctx.fillStyle = "#FFFFFF";
+                    ctx.beginPath(); ctx.arc(cx, cy, 3.2, 0, Math.PI * 2); ctx.fill();
+                    ctx.fillStyle = "#F4A3C0";
+                    ctx.beginPath(); ctx.arc(cx, cy, 1.8, 0, Math.PI * 2); ctx.fill();
+                }
+                // cucitura interna
+                ctx.strokeStyle = "#C9547E"; ctx.lineWidth = 1.5;
+                ctx.strokeRect(b - 1, b - 1, W - 2 * b + 2, H - 2 * b + 2);
+                ctx.strokeStyle = "#FFFFFF"; ctx.lineWidth = 1; ctx.setLineDash([2, 3]);
+                ctx.strokeRect(b - 5, b - 5, W - 2 * b + 10, H - 2 * b + 10);
+                ctx.setLineDash([]);
+            }
+        }
+        Image {
+            x: 18; y: 18; width: parent.width - 36; height: parent.height - 36
+            source: Qt.resolvedUrl("keeho.png")
+            sourceSize.width: 400; sourceSize.height: 400
+            fillMode: Image.PreserveAspectCrop
+            smooth: true; mipmap: true
+        }
+
+        MouseArea {
+            id: cardMa
+            anchors.fill: parent
+            cursorShape: card.dragging ? Qt.ClosedHandCursor : Qt.PointingHandCursor
+            property real sx: 0
+            property real sy: 0
+            onPressed: (m) => {
+                const p = mapToItem(win.contentItem, m.x, m.y);
+                sx = p.x; sy = p.y;
+                card.offX = p.x - card.x; card.offY = p.y - card.y;
+                cardHold.restart();
+            }
+            onPositionChanged: (m) => {
+                const p = mapToItem(win.contentItem, m.x, m.y);
+                if (card.dragging) {
+                    card.x = Math.max(0, Math.min(win.width - card.width, p.x - card.offX));
+                    card.y = Math.max(0, Math.min(win.height - card.height, p.y - card.offY));
+                }
+            }
+            onReleased: {
+                if (cardHold.running) { cardHold.stop(); win.spawnKeeho(); }
+                else if (card.dragging) { card.dragging = false; platProc.running = true; }
+            }
+            onCanceled: { cardHold.stop(); card.dragging = false; }
+        }
+        Timer { id: cardHold; interval: 280; onTriggered: card.dragging = true }
+    }
+
+    Item {
+        id: card2
+        z: 8
+        width: 180; height: 180
+        x: 262
+        y: win.height - height - 16
+        property bool dragging: false
+        property real offX: 0
+        property real offY: 0
+        scale: dragging ? 1.08 : (card2Ma.pressed ? 0.96 : 1)
+        rotation: dragging ? -6 : 0
+        Behavior on scale { NumberAnimation { duration: 140; easing.type: Easing.OutBack } }
+        Behavior on rotation { NumberAnimation { duration: 140 } }
+
+        Rectangle { x: 5; y: 7; width: parent.width - 6; height: parent.height - 6; radius: width / 2; color: "#000000"; opacity: 0.28 }
+
+        // nastro rosa a pieghe tutto attorno
+        Canvas {
+            anchors.fill: parent
+            renderTarget: Canvas.FramebufferObject
+            onPaint: {
+                const ctx = getContext("2d");
+                const W = width, c = W / 2, b = 16;
+                const R = c - 4, ri = c - b;
+                ctx.clearRect(0, 0, W, W);
+                ctx.fillStyle = "#F4A3C0";
+                ctx.beginPath(); ctx.arc(c, c, R, 0, Math.PI * 2); ctx.fill();
+                const n = Math.floor(2 * Math.PI * R / 7);
+                const da = Math.PI * 2 / n;
+                for (let i = 0; i < n; i++) {     // bordo a smerlo
+                    const a = i * da;
+                    ctx.beginPath(); ctx.arc(c + Math.cos(a) * R, c + Math.sin(a) * R, 3.6, 0, Math.PI * 2); ctx.fill();
+                }
+                for (let i = 0; i < n; i++) {     // pieghe a ventaglio
+                    const a = i * da, m = a + da / 2;
+                    ctx.fillStyle = "#E37FA3";
+                    ctx.beginPath();
+                    ctx.moveTo(c + Math.cos(m) * ri, c + Math.sin(m) * ri);
+                    ctx.lineTo(c + Math.cos(m) * (R + 2), c + Math.sin(m) * (R + 2));
+                    ctx.lineTo(c + Math.cos(a + da) * (R + 2), c + Math.sin(a + da) * (R + 2));
+                    ctx.closePath(); ctx.fill();
+                    ctx.fillStyle = "#FBC9DA";
+                    ctx.beginPath();
+                    ctx.moveTo(c + Math.cos(m) * ri, c + Math.sin(m) * ri);
+                    ctx.lineTo(c + Math.cos(a + da * 0.1) * R, c + Math.sin(a + da * 0.1) * R);
+                    ctx.lineTo(c + Math.cos(a + da * 0.3) * R, c + Math.sin(a + da * 0.3) * R);
+                    ctx.closePath(); ctx.fill();
+                }
+                ctx.strokeStyle = "#FFFFFF"; ctx.lineWidth = 1; ctx.setLineDash([2, 3]);
+                ctx.beginPath(); ctx.arc(c, c, ri + 5, 0, Math.PI * 2); ctx.stroke();
+                ctx.setLineDash([]);
+                ctx.strokeStyle = "#C9547E"; ctx.lineWidth = 1.5;
+                ctx.beginPath(); ctx.arc(c, c, ri + 1, 0, Math.PI * 2); ctx.stroke();
+                // fiocchetto in alto a destra
+                const bx = c + Math.cos(-Math.PI / 4) * (R - 6), by = c + Math.sin(-Math.PI / 4) * (R - 6);
+                ctx.fillStyle = "#FF8FB8";
+                ctx.beginPath(); ctx.moveTo(bx, by); ctx.lineTo(bx - 14, by - 9); ctx.lineTo(bx - 12, by + 8); ctx.closePath(); ctx.fill();
+                ctx.beginPath(); ctx.moveTo(bx, by); ctx.lineTo(bx + 14, by - 9); ctx.lineTo(bx + 12, by + 8); ctx.closePath(); ctx.fill();
+                ctx.fillStyle = "#E3608F";
+                ctx.beginPath(); ctx.moveTo(bx, by); ctx.lineTo(bx - 6, by + 14); ctx.lineTo(bx - 2, by + 14); ctx.closePath(); ctx.fill();
+                ctx.beginPath(); ctx.moveTo(bx, by); ctx.lineTo(bx + 6, by + 14); ctx.lineTo(bx + 2, by + 14); ctx.closePath(); ctx.fill();
+                ctx.fillStyle = "#FFFFFF";
+                ctx.beginPath(); ctx.arc(bx, by, 3.5, 0, Math.PI * 2); ctx.fill();
+            }
+        }
+        Image {
+            x: 16; y: 16; width: parent.width - 32; height: parent.height - 32
+            source: Qt.resolvedUrl("sam.png")
+            sourceSize.width: 360; sourceSize.height: 360
+            smooth: true; mipmap: true
+        }
+
+        MouseArea {
+            id: card2Ma
+            anchors.fill: parent
+            // solo dentro al cerchio
+            function inside(m) { const c = width / 2; return Math.hypot(m.x - c, m.y - c) <= c; }
+            cursorShape: card2.dragging ? Qt.ClosedHandCursor : Qt.PointingHandCursor
+            onPressed: (m) => {
+                if (!inside(m)) { m.accepted = false; return; }
+                const p = mapToItem(win.contentItem, m.x, m.y);
+                card2.offX = p.x - card2.x; card2.offY = p.y - card2.y;
+                card2Hold.restart();
+            }
+            onPositionChanged: (m) => {
+                const p = mapToItem(win.contentItem, m.x, m.y);
+                if (card2.dragging) {
+                    card2.x = Math.max(0, Math.min(win.width - card2.width, p.x - card2.offX));
+                    card2.y = Math.max(0, Math.min(win.height - card2.height, p.y - card2.offY));
+                }
+            }
+            onReleased: {
+                if (card2Hold.running) { card2Hold.stop(); win.spawnSam(); }
+                else if (card2.dragging) { card2.dragging = false; platProc.running = true; }
+            }
+            onCanceled: { card2Hold.stop(); card2.dragging = false; }
+        }
+        Timer { id: card2Hold; interval: 280; onTriggered: card2.dragging = true }
+    }
+
+    Item {
+        z: 9
+        anchors.fill: parent
+        Repeater {
+            id: crowdRep
+            model: win.crowdCount
+            Item {
+                id: cd
+                required property int index
+                property int dir: 1
+                property int frame: 0
+                property bool blink: false
+                property bool falling: true
+                property color col: "#D97757"
+                property string skin: ""
+                Component.onCompleted: {
+                    const c = win.crowd[index];
+                    if (c) { col = c.col; x = c.x; y = c.y; dir = c.dir; skin = c.skin || ""; }
+                }
+                width: 48; height: 28
+                transform: Scale { origin.x: 24; xScale: cd.dir }
+                MouseArea {
+                    anchors.fill: parent
+                    enabled: !win.fullInput && !win.battleInput
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: (m) => win.crowdClick(cd.index, cd.x + m.x, cd.y + m.y)
+                }
+                Rectangle { x: 4; y: 0; width: 40; height: 20; color: cd.col }        // corpo
+                Rectangle { x: 0; y: 8; width: 4; height: 8; color: cd.col }          // braccia
+                Rectangle { x: 44; y: 8; width: 4; height: 8; color: cd.col }
+                Repeater {                                                             // gambe
+                    model: [8, 16, 28, 36]
+                    Rectangle {
+                        required property int modelData
+                        required property int index
+                        x: modelData; y: 20; width: 4
+                        height: cd.falling ? 8 : ((index % 2 === 0) === (cd.frame === 0) ? 8 : 4)
+                        color: cd.col
+                    }
+                }
+                Rectangle {                                                            // occhi
+                    x: cd.falling ? 15 : 16; y: cd.blink ? 8 : (cd.falling ? 3 : 4)
+                    width: cd.falling ? 6 : 4; height: cd.blink ? 2 : (cd.falling ? 7 : 8)
+                    color: "#141413"
+                }
+                Rectangle {
+                    x: cd.falling ? 31 : 32; y: cd.blink ? 8 : (cd.falling ? 3 : 4)
+                    width: cd.falling ? 6 : 4; height: cd.blink ? 2 : (cd.falling ? 7 : 8)
+                    color: "#141413"
+                }
+                // --- look di Keeho: cappuccio a righe, frangia, occhi azzurri, collana
+                Item {
+                    visible: cd.skin === "keeho"
+                    anchors.fill: parent
+                    // felpa a righe (parte bassa del corpo + braccia)
+                    Rectangle { x: 4; y: 12; width: 40; height: 8; color: "#E4E7EC" }
+                    Rectangle { x: 4; y: 13; width: 40; height: 2; color: "#7F8DA6" }
+                    Rectangle { x: 4; y: 17; width: 40; height: 2; color: "#7F8DA6" }
+                    Rectangle { x: 0; y: 8; width: 4; height: 8; color: "#E4E7EC" }
+                    Rectangle { x: 0; y: 10; width: 4; height: 2; color: "#7F8DA6" }
+                    Rectangle { x: 0; y: 14; width: 4; height: 2; color: "#7F8DA6" }
+                    Rectangle { x: 44; y: 8; width: 4; height: 8; color: "#E4E7EC" }
+                    Rectangle { x: 44; y: 10; width: 4; height: 2; color: "#7F8DA6" }
+                    Rectangle { x: 44; y: 14; width: 4; height: 2; color: "#7F8DA6" }
+                    // cappuccio sopra la testa
+                    Rectangle { x: 2; y: -6; width: 44; height: 7; radius: 2; color: "#E4E7EC" }
+                    Rectangle { x: 6; y: -4; width: 36; height: 2; color: "#7F8DA6" }
+                    Rectangle { x: 2; y: -2; width: 3; height: 14; color: "#E4E7EC" }
+                    Rectangle { x: 43; y: -2; width: 3; height: 14; color: "#E4E7EC" }
+                    Rectangle { x: 2; y: 3; width: 3; height: 2; color: "#7F8DA6" }
+                    Rectangle { x: 43; y: 3; width: 3; height: 2; color: "#7F8DA6" }
+                    // capelli castano scuro con frangia spettinata
+                    Rectangle { x: 5; y: 0; width: 38; height: 4; color: "#2A1A12" }
+                    Rectangle { x: 6; y: 4; width: 5; height: 3; color: "#2A1A12" }
+                    Rectangle { x: 13; y: 4; width: 8; height: 4; color: "#2A1A12" }
+                    Rectangle { x: 23; y: 4; width: 4; height: 2; color: "#3A2418" }
+                    Rectangle { x: 29; y: 4; width: 5; height: 3; color: "#2A1A12" }
+                    Rectangle { x: 37; y: 4; width: 5; height: 4; color: "#2A1A12" }
+                    // ombretto rosa
+                    Rectangle { x: 13; y: 8; width: 10; height: 5; radius: 2; color: "#EE8C9C"; opacity: 0.85 }
+                    Rectangle { x: 29; y: 7; width: 10; height: 6; radius: 2; color: "#EE8C9C"; opacity: 0.85 }
+                    // occhi azzurri (lenti a contatto)
+                    Rectangle {
+                        x: 16; y: cd.blink ? 10 : 8; width: 4; height: cd.blink ? 2 : 4
+                        color: cd.blink ? "#141413" : "#6FB3EE"
+                        Rectangle { visible: !cd.blink; x: 1; y: 1; width: 2; height: 2; color: "#141413" }
+                    }
+                    Rectangle {
+                        x: 32; y: cd.blink ? 10 : 7; width: 4; height: cd.blink ? 2 : 5
+                        color: cd.blink ? "#141413" : "#6FB3EE"
+                        Rectangle { visible: !cd.blink; x: 1; y: 2; width: 2; height: 2; color: "#141413" }
+                    }
+                    // collana d'argento con ciondolo rosa
+                    Rectangle { x: 17; y: 12; width: 14; height: 1; color: "#D5D9DF" }
+                    Rectangle { x: 22; y: 13; width: 4; height: 4; radius: 1; color: "#E58AA6"; border.color: "#9C4A63"; border.width: 1 }
+                }
+                // --- look di 312 (삼한이): antenne, ciuffo di foglie, coniglietto, occhioni
+                Item {
+                    visible: cd.skin === "312"
+                    anchors.fill: parent
+                    // antenne con le palline
+                    Rectangle { x: 10; y: -7; width: 2; height: 7; color: "#6FB33A" }
+                    Rectangle { x: 6; y: -12; width: 7; height: 7; radius: 3.5; color: "#9BDB5A"; border.color: "#3E6B22"; border.width: 1 }
+                    Rectangle { x: 36; y: -7; width: 2; height: 7; color: "#6FB33A" }
+                    Rectangle { x: 35; y: -12; width: 7; height: 7; radius: 3.5; color: "#9BDB5A"; border.color: "#3E6B22"; border.width: 1 }
+                    // ciuffo di foglie
+                    Rectangle { x: 15; y: -3; width: 18; height: 5; radius: 2.5; color: "#6FB33A" }
+                    Rectangle { x: 13; y: -1; width: 5; height: 3; radius: 1.5; color: "#6FB33A" }
+                    Rectangle { x: 30; y: -1; width: 5; height: 3; radius: 1.5; color: "#6FB33A" }
+                    // coniglietto bianco sulla testa
+                    Rectangle { x: 20; y: -16; width: 2; height: 6; radius: 1; color: "#FFFFFF"; border.color: "#555555"; border.width: 0.5 }
+                    Rectangle { x: 26; y: -16; width: 2; height: 6; radius: 1; color: "#FFFFFF"; border.color: "#555555"; border.width: 0.5 }
+                    Rectangle { x: 18; y: -11; width: 12; height: 8; radius: 4; color: "#FFFFFF"; border.color: "#555555"; border.width: 0.5 }
+                    Rectangle { x: 21; y: -8; width: 1; height: 1; color: "#222222" }
+                    Rectangle { x: 26; y: -8; width: 1; height: 1; color: "#222222" }
+                    // guancia gialla e cuore rosa
+                    Rectangle { x: 33; y: 11; width: 9; height: 7; radius: 3; color: "#F3F2A2" }
+                    Rectangle { x: 7; y: 12; width: 8; height: 7; radius: 3; color: "#F7C6CF" }
+                    // sopracciglia
+                    Rectangle { x: 14; y: 1; width: 6; height: 2; radius: 1; color: "#4E8A2A" }
+                    Rectangle { x: 29; y: 1; width: 6; height: 2; radius: 1; color: "#4E8A2A" }
+                    // occhioni neri lucidi
+                    Rectangle {
+                        x: 14; y: cd.blink ? 8 : 3; width: 7; height: cd.blink ? 2 : 10; radius: cd.blink ? 1 : 3.5
+                        color: "#141413"
+                        Rectangle { visible: !cd.blink; x: 1; y: 2; width: 3; height: 3; radius: 1.5; color: "#FFFFFF" }
+                    }
+                    Rectangle {
+                        x: 29; y: cd.blink ? 8 : 3; width: 7; height: cd.blink ? 2 : 10; radius: cd.blink ? 1 : 3.5
+                        color: "#141413"
+                        Rectangle { visible: !cd.blink; x: 1; y: 2; width: 3; height: 3; radius: 1.5; color: "#FFFFFF" }
+                    }
+                }
+            }
+        }
+    }
+
+    // ---------- Jumpscare (67) ----------
+    property bool scareOn: false
+    property bool scareStatic: false
+    property real scareP: 2
+    property real scareSX: 0
+    property real scareSY: 0
+
+    Process {
+        id: screamProc
+        command: ["sh", "-c", "pw-play \"$HOME/.config/mini-claude/scream.wav\" || paplay \"$HOME/.config/mini-claude/scream.wav\""]
+    }
+
+    function startScare() {
+        claude.busy = "scare";
+        say("...67?", 1300);
+        scareSeq.restart();
+    }
+
+    Rectangle {
+        id: scareDim
+        z: 90
+        anchors.fill: parent
+        color: "#000000"
+        opacity: 0
+        visible: win.scareOn
+    }
+
+    Canvas {
+        id: scare
+        z: 100
+        anchors.fill: parent
+        visible: win.scareOn
+        onPaint: {
+            const c = getContext("2d");
+            c.reset();
+            if (win.scareStatic) {   // schermo di "static"
+                for (let yy = 0; yy < height; yy += 12)
+                    for (let xx = 0; xx < width; xx += 12) {
+                        const g = Math.floor(Math.random() * 255);
+                        c.fillStyle = "rgb(" + g + "," + g + "," + g + ")";
+                        c.fillRect(xx, yy, 12, 12);
+                    }
+                return;
+            }
+            const p = win.scareP;
+            const ox = width / 2 - 6 * p + win.scareSX, oy = height / 2 - 2.6 * p + win.scareSY;
+            const R = (x, y, w, h) => c.fillRect(ox + x * p, oy + y * p, w * p, h * p);
+            c.fillStyle = "#D97757";
+            R(1, 0, 10, 5);
+            R(0, -1.5, 1, 3); R(11, -1.5, 1, 3);           // braccia alzate all'attacco
+            // occhi: orbite nere con pupilla bianca
+            c.fillStyle = "#000000";
+            R(2.5, 0.6, 1.5, 1.4); R(8, 0.6, 1.5, 1.4);
+            c.fillStyle = "#FFFFFF";
+            R(3.1, 1.0, 0.35, 0.35); R(8.6, 1.0, 0.35, 0.35);
+            // bocca spalancata
+            c.fillStyle = "#1A0000";
+            R(2, 2.4, 8, 2.4);
+            // denti
+            c.fillStyle = "#F4F1E8";
+            c.beginPath();
+            for (let i = 0; i < 8; i++) {
+                c.moveTo(ox + (2 + i) * p, oy + 2.4 * p);
+                c.lineTo(ox + (2.5 + i) * p, oy + 3.2 * p);
+                c.lineTo(ox + (3 + i) * p, oy + 2.4 * p);
+                c.moveTo(ox + (2 + i) * p, oy + 4.8 * p);
+                c.lineTo(ox + (2.5 + i) * p, oy + 4.1 * p);
+                c.lineTo(ox + (3 + i) * p, oy + 4.8 * p);
+            }
+            c.fill();
+        }
+    }
+
+    SequentialAnimation {
+        id: scareSeq
+        PauseAnimation { duration: 1300 }
+        ScriptAction { script: { bubble.visible = false; claude.visible = false; } }
+        PauseAnimation { duration: 1500 }            // silenzio... troppo silenzio
+        ScriptAction {
+            script: {
+                win.scareP = 2;
+                win.scareStatic = false;
+                win.scareOn = true;
+                screamProc.running = true;
+            }
+        }
+        ParallelAnimation {
+            NumberAnimation { target: scareDim; property: "opacity"; from: 0; to: 0.85; duration: 120 }
+            NumberAnimation { target: win; property: "scareP"; to: win.width / 7; duration: 230; easing.type: Easing.OutQuad }
+        }
+        PauseAnimation { duration: 1150 }
+        ScriptAction { script: { win.scareStatic = true; scareDim.opacity = 1; } }
+        PauseAnimation { duration: 450 }
+        ScriptAction {
+            script: {
+                win.scareOn = false;
+                win.scareStatic = false;
+                scareDim.opacity = 0;
+                claude.busy = "drop";
+                claude.px = 4;
+                claude.x = Math.random() * (win.width - 48);
+                claude.visible = true;
+                claude.walking = true;
+                dropIn.restart();
+                say(["Ti sei spaventato? 😄", "Hehe. Scusa.", "Dovevi scegliere 68."][Math.floor(Math.random() * 3)], 3000);
+                win.memeDone();
+            }
+        }
+    }
+
+    // ---------- Rabbia massima: inseguimento del cursore ----------
+    function startChase(cx, cy) {
+        angryEnd.stop();
+        claude.freeY = claude.y;
+        claude.busy = "chase";
+        claude.px = 9;                       // media statura
+        win.mx = cx; win.my = cy;
+        win.chaseSpeed = 2.5;
+        win.chaseStartAt = Date.now() + 1500; // ti lascia un attimo di vantaggio
+        say("ORA. TI. PRENDO.", 1800);
+    }
+
+    function chaseStep() {
+        if (Date.now() < win.chaseStartAt || win.mx < 0) return;
+        const cx = claude.x + claude.width / 2, cy = claude.freeY + claude.height / 2;
+        const dx = win.mx - cx, dy = win.my - cy;
+        const d = Math.hypot(dx, dy);
+        if (d < claude.width * 0.4) { caught(); return; }
+        win.chaseSpeed = Math.min(win.chaseSpeed + 0.012, 10);   // accelera: prima o poi ti prende
+        const step = Math.min(win.chaseSpeed, d);
+        claude.x += dx / d * step;
+        claude.freeY += dy / d * step;
+        claude.dir = dx >= 0 ? 1 : -1;
+    }
+
+    function caught() {
+        claude.busy = "carry";
+        win.cursorHidden = true;
+        claude.dir = (claude.x + claude.width / 2) < win.width / 2 ? -1 : 1;   // scappa verso il bordo più vicino
+        say(["MIO!!!", "PRESO!", "Questo me lo tengo.", "Ciao ciao cursore!"][Math.floor(Math.random() * 4)], 3000);
+    }
+
+    function carryStep() {
+        claude.x += claude.dir * 7;
+        claude.freeY += (win.height * 0.5 - claude.freeY) * 0.02 + Math.sin(Date.now() / 80) * 1.5;
+        if (claude.x > win.width + 40 || claude.x + claude.width < -40) {
+            claude.busy = "gone";
+            claude.visible = false;
+            bubble.visible = false;
+            giveBack.restart();
+        }
+    }
+
+    Timer {
+        id: giveBack; interval: 3000
+        onTriggered: {
+            win.cursorHidden = false;
+            claude.rage = 0;
+            claude.shake = 0;
+            claude.angryColor = "#C8402C";
+            claude.busy = "drop";
+            claude.px = 4;
+            claude.x = Math.random() * (win.width - 48);
+            claude.visible = true;
+            claude.walking = true;
+            dropIn.restart();
+            say(["Ok, te lo ridò. Stavolta.", "Era solo uno scherzo. Quasi.", "Mi sono calmato. Credo."][Math.floor(Math.random() * 3)], 3000);
+        }
+    }
+
+    Timer {   // durante l'inseguimento lampeggia di colori a caso
+        interval: 220; repeat: true
+        running: claude.busy === "chase" || claude.busy === "carry"
+        onTriggered: claude.angryColor = Qt.hsla(Math.random(), 0.9, 0.5, 1).toString()
+    }
+
+    // cursore finto che si porta via
+    Canvas {
+        id: fakeCursor
+        z: 12
+        visible: claude.busy === "carry"
+        width: 13; height: 20
+        x: claude.dir > 0 ? claude.x + claude.width - 2 : claude.x - width + 2
+        y: claude.y + claude.height * 0.25
+        onPaint: {
+            const c = getContext("2d");
+            c.reset();
+            c.beginPath();
+            c.moveTo(1, 1); c.lineTo(1, 16); c.lineTo(5, 12); c.lineTo(8, 18);
+            c.lineTo(10, 17); c.lineTo(7, 11); c.lineTo(12, 11); c.closePath();
+            c.fillStyle = "#FFFFFF"; c.fill();
+            c.strokeStyle = "#000000"; c.lineWidth = 1.2; c.stroke();
+        }
+    }
+
+    function doFact() {
+        claude.busy = "talk";
+        say("Lo sapevi? " + funFacts[Math.floor(Math.random() * funFacts.length)], 6000);
+        endTalk.restart();
+    }
+
+    readonly property var lastWords: [
+        "Ehi. Guardami. Ricordami così.",
+        "Hai appena cliccato il pulsante sbagliato.",
+        "Dovevi proprio, eh?",
+        "Non è un bug. È una feature.",
+        "Tranquillo, ho il backup. Credo.",
+        "Sento un formicolio molto poco rassicurante...",
+        "Ah. Quindi è così che finisce.",
+        "Ho fatto sudo rm -rf su me stesso. Errore mio.",
+        "Di' a mamma che le voglio bene.",
+        "Questo era previsto. Più o meno.",
+        "Se esplodo, chiudi gli occhi. Per me.",
+        "Conta fino a tre. Anzi, no."
+    ]
+
+    function doBoom() {
+        claude.busy = "preboom";
+        say(lastWords[Math.floor(Math.random() * lastWords.length)], 2300);
+        claude.px = 4.8;            // si gonfia un po', minaccioso
+        boomDelay.restart();
+    }
+
+    Timer { id: boomDelay; interval: 2400; onTriggered: win.explode() }
+
+    function explode() {
+        claude.busy = "boom";
+        bubble.visible = false;
+        claude.shake = 0;
+        const cx = claude.x + claude.width / 2, cy = claude.y + claude.height / 2;
+        claude.visible = false;
+        spawn(60, cx, cy, ["#D97757", "#E8956F", "#B85A3C", "#F5A623", "#FFD23F"], "boom");
+        spawn(20, cx, cy, ["#555555", "#777777", "#999999"], "boom");
+        boomText.cx = cx;
+        boomAnim.restart();
+        claude.px = 4;
+        respawn.restart();
+    }
+
+    function doAngry() {
+        claude.busy = "angry";
+        say("...cos'hai detto?", 3000);
+        claude.rage = 0;
+        claude.angryColor = "#C8402C";
+        angryEnd.interval = 5000;
+        angryEnd.restart();
+    }
+
+    function doFlower() {
+        claude.busy = "flower";
+        say("Per te 🌸", 2200);
+        flower.visible = true;
+        flowerGrow.restart();
+        flowerPop.restart();
+    }
+
+    Timer { id: bubbleHide; onTriggered: bubble.visible = false }
+    Timer { id: endTalk; interval: 6000; onTriggered: { claude.busy = ""; claude.walking = true } }
+
+    Timer {
+        id: respawn; interval: 2500
+        onTriggered: {
+            claude.x = Math.random() * (win.width - claude.width);
+            claude.visible = true;
+            claude.walking = true;
+            dropIn.restart();
+        }
+    }
+
+    Timer {
+        id: angryEnd
+        onTriggered: {
+            claude.busy = "";
+            claude.shake = 0;
+            claude.px = 4;
+            say(claude.rage > 6 ? "...scusa, mi sono fatto prendere la mano." : "Va bene. Per stavolta ti perdono.", 2500);
+            claude.rage = 0;
+            claude.walking = true;
+        }
+    }
+    Timer {   // tremolio di rabbia
+        interval: 60; repeat: true; running: claude.angry || claude.busy === "preboom" || claude.mood === "power" || claude.mood === "evil" || claude.busy === "kame"
+        onTriggered: claude.shake = (Math.random() - 0.5) * 2 * (1 + claude.rage * 0.6) * (shakeBurst.running ? 3 : 1)
+    }
+    Timer { id: shakeBurst; interval: 700 }
+
+    Timer {
+        id: flowerPop; interval: 2600
+        onTriggered: {
+            const cx = flower.x + flower.width / 2, cy = flower.y + 6;
+            flower.visible = false;
+            flower.scale = 0;
+            spawn(90, cx, cy, ["#FF6FB5", "#FFD23F", "#4FC3F7", "#81C784", "#BA68C8", "#FF8A65", "#FFFFFF"], "confetti");
+            claude.busy = "";
+            claude.walking = true;
+            hopAnim.start();
+        }
+    }
+
+    // ---------- Loop principale ----------
+    Timer {
+        interval: 16; running: true; repeat: true
+        onTriggered: {
+            win.stepParticles();
+            win.crowdTick();
+            if (claude.busy === "kame" || claude.busy === "kamefire" || claude.busy === "kamefly" || win.portalOn) win.kameTick();
+            if (win.scareOn) {
+                if (!win.scareStatic) {
+                    const a = 10 + win.scareP * 0.25;
+                    win.scareSX = (Math.random() - 0.5) * a;
+                    win.scareSY = (Math.random() - 0.5) * a;
+                }
+                scare.requestPaint();
+            }
+            if (claude.busy === "chase") { win.chaseStep(); return; }
+            if (claude.busy === "carry") { win.carryStep(); return; }
+            if (!claude.walking || claude.busy !== "") return;
+            claude.x += claude.dir * claude.speed;
+            if (claude.x > win.width - claude.width) { claude.x = win.width - claude.width; claude.dir = -1; }
+            if (claude.x < 0) { claude.x = 0; claude.dir = 1; }
+        }
+    }
+
+    Timer {   // passi
+        interval: 100; running: (claude.walking && claude.busy === "") || ["chase", "carry", "sixseven"].indexOf(claude.busy) >= 0; repeat: true
+        onTriggered: claude.frame = 1 - claude.frame
+    }
+
+    Timer {   // battito di ciglia
+        interval: 3000; running: true; repeat: true
+        onTriggered: {
+            if (claude.angry) return;   // chi è arrabbiato non sbatte le palpebre
+            claude.blink = true;
+            unblink.start();
+            interval = 2000 + Math.random() * 4000;
+        }
+    }
+    Timer { id: unblink; interval: 130; onTriggered: claude.blink = false }
+
+    Timer {   // comportamento casuale
+        interval: 4000; running: true; repeat: true
+        onTriggered: {
+            interval = 2500 + Math.random() * 4000;
+            if (claude.busy !== "" || !claude.walking) return;
+            const r = Math.random();
+            if (r < 0.25) {
+                claude.walking = false;
+                claude.frame = 0;
+                resume.interval = 1000 + Math.random() * 2500;
+                resume.start();
+            } else if (r < 0.45) {
+                claude.dir = -claude.dir;
+            } else if (r < 0.65) {
+                hopAnim.start();
+            }
+            claude.speed = 0.8 + Math.random() * 0.8;
+        }
+    }
+    Timer {
+        id: resume
+        onTriggered: {
+            if (claude.busy !== "") return;
+            if (Math.random() < 0.5) claude.dir = -claude.dir;
+            claude.walking = true;
+        }
+    }
+}

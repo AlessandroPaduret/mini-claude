@@ -1,0 +1,4 @@
+#!/bin/sh
+# Accende/spegne il mini Claude che cammina sullo schermo
+if pkill -f "qs -p $HOME/.config/mini-claude/shell.qml"; then exit 0; fi
+setsid -f qs -p "$HOME/.config/mini-claude/shell.qml" >/dev/null 2>&1
