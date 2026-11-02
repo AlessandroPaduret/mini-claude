@@ -111,35 +111,70 @@ PanelWindow {
             if (p.life > 0 && p.y < win.height + 10) alive.push(p);
         }
         particles = alive;
-        fx.requestPaint();
+        drawParticles();
     }
 
-    Canvas {
+    // Particelle disegnate dalla GPU: un "pool" di Item del scene graph (Rectangle),
+    // riusati frame dopo frame. Niente Canvas a tutto schermo rasterizzato dalla CPU.
+    Item {
         id: fx
         anchors.fill: parent
         z: 5
-        onPaint: {
-            const c = getContext("2d");
-            c.reset();
-            for (const p of win.particles) {
-                c.save();
-                let a = Math.min(1, p.life / 30) * (p.alpha === undefined ? 1 : p.alpha);
-                if (p.twinkle) a *= 0.5 + 0.5 * Math.sin(p.t * 0.25);
-                c.globalAlpha = a;
-                c.translate(p.x, p.y);
-                c.rotate(p.rot);
-                c.fillStyle = p.color;
-                if (p.shape === "circle") { c.beginPath(); c.arc(0, 0, p.w / 2, 0, 6.2832); c.fill(); }
-                else if (p.shape === "heart") {
-                    const r = p.w / 4;
-                    c.beginPath();
-                    c.arc(-r, -r * 0.4, r, 0, 6.2832); c.arc(r, -r * 0.4, r, 0, 6.2832); c.fill();
-                    c.beginPath(); c.moveTo(-2 * r, -r * 0.2); c.lineTo(2 * r, -r * 0.2); c.lineTo(0, 2.2 * r); c.closePath(); c.fill();
+        property int pool: 0        // quanti Item esistono (cresce e basta)
+        property int used: 0        // quanti erano visibili al frame prima
+        Repeater {
+            id: fxRep
+            model: fx.pool
+            Item {
+                id: pi
+                visible: false
+                width: 0; height: 0     // origine = centro della particella (rotazione intorno a 0,0)
+                property string shape: "rect"
+                property color col: "white"
+                property string cs: ""      // colore come stringa, per non riassegnarlo a ogni frame
+                property real w: 4
+                property real h: 4
+                Rectangle {
+                    visible: pi.shape !== "heart"
+                    x: -pi.w / 2; y: -pi.h / 2
+                    width: pi.w; height: pi.shape === "circle" ? pi.w : pi.h
+                    radius: pi.shape === "circle" ? pi.w / 2 : 0
+                    color: pi.col
+                    antialiasing: pi.shape === "circle"
                 }
-                else c.fillRect(-p.w / 2, -p.h / 2, p.w, p.h);
-                c.restore();
+                Item {                  // cuore: quadrato ruotato + due cerchi
+                    visible: pi.shape === "heart"
+                    readonly property real r: pi.w / 4
+                    Rectangle { x: -parent.r * 1.45; y: -parent.r * 0.55; width: parent.r * 2.9; height: width; rotation: 45; color: pi.col; antialiasing: true }
+                    Rectangle { x: -parent.r * 2; y: -parent.r * 1.4; width: parent.r * 2; height: width; radius: width / 2; color: pi.col; antialiasing: true }
+                    Rectangle { x: 0; y: -parent.r * 1.4; width: parent.r * 2; height: width; radius: width / 2; color: pi.col; antialiasing: true }
+                }
             }
         }
+    }
+    function drawParticles() {
+        const ps = particles, n = ps.length;
+        if (n > fx.pool) fx.pool = Math.max(n, Math.ceil(fx.pool * 1.5), 64);
+        for (let i = 0; i < n; i++) {
+            const it = fxRep.itemAt(i);
+            if (!it) continue;
+            const p = ps[i];
+            let a = Math.min(1, p.life / 30) * (p.alpha === undefined ? 1 : p.alpha);
+            if (p.twinkle) a *= 0.5 + 0.5 * Math.sin(p.t * 0.25);
+            const sh = p.shape || "rect";
+            if (it.shape !== sh) it.shape = sh;
+            if (it.cs !== p.color) { it.cs = p.color; it.col = p.color; }
+            it.w = p.w; it.h = p.h;
+            it.x = p.x; it.y = p.y;
+            it.rotation = p.rot * 57.29578;
+            it.opacity = a;
+            if (!it.visible) it.visible = true;
+        }
+        for (let i = n; i < fx.used; i++) {
+            const it = fxRep.itemAt(i);
+            if (it) it.visible = false;
+        }
+        fx.used = n;
     }
 
     // ---------- Il mini Claude ----------
