@@ -46,6 +46,7 @@ Oppure a mano: `qs -p ~/.config/mini-claude/shell.qml`.
 - Cadono dall'alto, camminano sul fondo dello schermo e **sopra le finestre**, saltano da una finestra all'altra e camminano anche sopra le photocard.
 - Non c'è un limite al numero.
 - Se ne clicchi uno, si scambia di posto con il Claude principale (sono identici), che fa l'azione proprio lì.
+- **Drag and drop**: tienilo premuto (o trascinalo subito) e spostalo dove vuoi; mentre è in mano scalcia. Al rilascio cade giù e atterra sulla finestra o sul fondo sotto di lui. Se lo rilasci mentre muovi il mouse di scatto, viene lanciato con quella velocità.
 
 ### Le photocard
 | Widget | Forma | Clic | Claude che esce |

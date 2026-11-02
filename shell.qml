@@ -1893,6 +1893,31 @@ PanelWindow {
     property var viewX: ({})                // scroll stimato di ogni workspace
     property var crowdRegs: []              // zone cliccabili della folla
     property int swapIdx: -1                // Claude della folla "prestato" al Claude principale
+    property int dragIdx: -1                // Claude della folla tenuto in mano (drag and drop)
+
+    // drag and drop: tieni premuto (o trascina) un Claude della folla, rilascialo dove vuoi.
+    // Se lo lanci con uno scatto vola via con la stessa velocità.
+    function grabClaude(i) {
+        const c = crowd[i];
+        if (!c) return;
+        dragIdx = i;
+        c.st = "drag"; c.vx = 0; c.vy = 0; c.px = c.x; c.py = c.y; c.pause = 0; c.wasOn = false;
+    }
+    function dragClaude(i, x, y) {
+        const c = crowd[i];
+        if (!c || c.st !== "drag") return;
+        c.x = Math.max(0, Math.min(win.width - 48, x));
+        c.y = Math.max(0, Math.min(win.height - 30, y));
+    }
+    function dropClaude(i) {
+        const c = crowd[i];
+        dragIdx = -1;
+        if (!c || c.st !== "drag") return;
+        c.st = "fall"; c.wasOn = false;
+        c.vx = Math.max(-14, Math.min(14, c.vx));
+        c.vy = Math.max(-16, Math.min(14, c.vy));
+        if (Math.abs(c.vx) + Math.abs(c.vy) > 10) spawn(8, c.x + 24, c.y + 14, ["#FFFFFF", "#FFE7A8"], "confetti");
+    }
 
     Component { id: crowdRegComp; Region { width: 48; height: 28 } }
 
@@ -1985,6 +2010,7 @@ PanelWindow {
         for (const c of crowd) poof(c.x + 24, c.y + 14);
         crowd = [];
         crowdCount = 0;
+        dragIdx = -1;
         const old = crowdRegs;
         crowdRegs = [];
         for (const r of old) r.destroy();
@@ -2068,6 +2094,15 @@ PanelWindow {
         const H = 28, Wd = 48, ground = win.height - 2;
         for (const c of crowd) {
             const cx = c.x + Wd / 2;
+            if (c.st === "drag") {
+                // velocità stimata dal movimento del mouse, per il lancio
+                c.vx = 0.6 * c.vx + 0.4 * (c.x - c.px);
+                c.vy = 0.6 * c.vy + 0.4 * (c.y - c.py);
+                c.px = c.x; c.py = c.y;
+                c.ft += 1;
+                if (c.ft % 4 === 0) c.frame = 1 - c.frame;   // scalcia le gambe
+                continue;
+            }
             if (c.st === "fall") {
                 const prevFoot = c.y + H;
                 c.vy = Math.min(c.vy + 0.45, 14);
@@ -2131,9 +2166,10 @@ PanelWindow {
             const c = crowd[i];
             it.x = c.x; it.y = c.y;
             it.dir = c.dir;
-            it.frame = (c.st === "walk" && c.pause === 0) ? c.frame : 0;
-            it.blink = c.blink > 0;
-            it.falling = c.st === "fall";
+            it.frame = ((c.st === "walk" && c.pause === 0) || c.st === "drag") ? c.frame : 0;
+            it.blink = c.blink > 0 && c.st !== "drag";
+            it.falling = c.st === "fall" || c.st === "drag";
+            it.held = c.st === "drag";
             const r = crowdRegs[i];
             if (r && (r.x !== Math.round(c.x) || r.y !== Math.round(c.y))) { r.x = Math.round(c.x); r.y = Math.round(c.y); }
         }
@@ -2371,6 +2407,7 @@ PanelWindow {
                 property int frame: 0
                 property bool blink: false
                 property bool falling: true
+                property bool held: false
                 property color col: "#D97757"
                 property string skin: ""
                 Component.onCompleted: {
@@ -2382,8 +2419,31 @@ PanelWindow {
                 MouseArea {
                     anchors.fill: parent
                     enabled: !win.fullInput && !win.battleInput
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: (m) => win.crowdClick(cd.index, cd.x + m.x, cd.y + m.y)
+                    cursorShape: cd.held ? Qt.ClosedHandCursor : Qt.PointingHandCursor
+                    property real sx: 0
+                    property real sy: 0
+                    property real offX: 0
+                    property real offY: 0
+                    onPressed: (m) => {
+                        const p = mapToItem(win.contentItem, m.x, m.y);
+                        sx = p.x; sy = p.y;
+                        offX = p.x - cd.x; offY = p.y - cd.y;
+                        cdHold.restart();
+                    }
+                    onPositionChanged: (m) => {
+                        const p = mapToItem(win.contentItem, m.x, m.y);
+                        if (cdHold.running && Math.hypot(p.x - sx, p.y - sy) > 6) { cdHold.stop(); win.grabClaude(cd.index); }
+                        if (win.dragIdx === cd.index) win.dragClaude(cd.index, p.x - offX, p.y - offY);
+                    }
+                    onReleased: (m) => {
+                        if (cdHold.running) {
+                            cdHold.stop();
+                            const p = mapToItem(win.contentItem, m.x, m.y);
+                            win.crowdClick(cd.index, p.x, p.y);
+                        } else if (win.dragIdx === cd.index) win.dropClaude(cd.index);
+                    }
+                    onCanceled: { cdHold.stop(); if (win.dragIdx === cd.index) win.dropClaude(cd.index); }
+                    Timer { id: cdHold; interval: 250; onTriggered: win.grabClaude(cd.index) }
                 }
                 Rectangle { x: 4; y: 0; width: 40; height: 20; color: cd.col }        // corpo
                 Rectangle { x: 0; y: 8; width: 4; height: 8; color: cd.col }          // braccia
@@ -2394,7 +2454,7 @@ PanelWindow {
                         required property int modelData
                         required property int index
                         x: modelData; y: 20; width: 4
-                        height: cd.falling ? 8 : ((index % 2 === 0) === (cd.frame === 0) ? 8 : 4)
+                        height: cd.held ? ((index % 2 === 0) === (cd.frame === 0) ? 9 : 5) : cd.falling ? 8 : ((index % 2 === 0) === (cd.frame === 0) ? 8 : 4)
                         color: cd.col
                     }
                 }
