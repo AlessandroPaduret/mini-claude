@@ -70,7 +70,9 @@ PanelWindow {
     // ---------- Particelle (esplosione + coriandoli) ----------
     property var particles: []
 
+    readonly property int maxParticles: 1500
     function spawn(n, cx, cy, colors, kind) {
+        n = Math.min(n, maxParticles - particles.length);
         for (let i = 0; i < n; i++) {
             const a = Math.random() * Math.PI * 2;
             const s = kind === "confetti" ? 2 + Math.random() * 4 : 1.5 + Math.random() * 6;
@@ -234,10 +236,9 @@ PanelWindow {
             lastW = width;
         }
 
-        Canvas {
+        GCanvas {
             id: sprite
             anchors.fill: parent
-            renderStrategy: Canvas.Immediate
             onPaint: {
                 const c = getContext("2d");
                 const p = claude.px;
@@ -310,7 +311,7 @@ PanelWindow {
                 NumberAnimation { to: 0.2; duration: 150 }
             }
         }
-        Canvas {      // braccia da idol
+        GCanvas {      // braccia da idol
             id: idolArms
             visible: claude.pose !== ""
             x: -5 * claude.px; y: -5 * claude.px
@@ -351,7 +352,7 @@ PanelWindow {
                 }
             }
         }
-        Canvas {      // bicipiti enormi
+        GCanvas {      // bicipiti enormi
             id: muscles
             visible: claude.flex
             x: -5 * claude.px; y: -4 * claude.px
@@ -388,7 +389,7 @@ PanelWindow {
             PauseAnimation { duration: 350 }
             NumberAnimation { target: claude; property: "pump"; to: 0.2; duration: 220; easing.type: Easing.InQuad }
         }
-        Canvas {      // occhiali da sole
+        GCanvas {      // occhiali da sole
             id: shades
             visible: claude.glasses
             width: claude.width; height: claude.height
@@ -408,7 +409,8 @@ PanelWindow {
                 c.fillRect(7.4 * p, 1.2 * p, 0.6 * p, 0.4 * p);
             }
         }
-        Canvas {      // corna
+        GCanvas {      // corna
+            cached: true
             visible: claude.horns
             width: claude.width; height: 2 * claude.px
             y: -height + 1
@@ -515,7 +517,7 @@ PanelWindow {
         scale: 0
         x: claude.dir > 0 ? claude.x + claude.width + 2 : claude.x - width - 2
         y: win.height - height - 6
-        Canvas {
+        GCanvas {
             anchors.fill: parent
             onPaint: {
                 const c = getContext("2d");
@@ -777,6 +779,7 @@ PanelWindow {
     // --- emettitori di particelle
     property string emitMode: ""
     function emit(o) {
+        if (particles.length >= maxParticles) return;
         const d = { kind: "custom", rot: 0, vr: 0, t: 0, g: 0, drag: 1, grow: 0, alpha: 1, shape: "rect", vx: 0, vy: 0, w: 4, h: 4, life: 60 };
         for (const k in o) d[k] = o[k];
         particles.push(d);
@@ -847,28 +850,51 @@ PanelWindow {
             NumberAnimation { to: 0.12; duration: 400 }
         }
     }
-    Canvas {
+    // pioggia "Matrix" sulla GPU: ogni colonna ha un anello di 16 glifi (Text);
+    // la scia sfuma con un OpacityAnimator, che gira nel thread di rendering.
+    Item {
         id: matrixFx
         z: 3
         anchors.fill: parent
         visible: false
         property bool clearNext: true
         property var drops: []
-        onPaint: {
-            const c = getContext("2d");
-            if (clearNext) { c.reset(); clearNext = false; drops = []; }
-            const cols = Math.floor(width / 14);
-            if (drops.length !== cols) for (let i = 0; i < cols; i++) drops.push(Math.random() * -40);
-            c.fillStyle = "rgba(0,0,0,0.13)";
-            c.fillRect(0, 0, width, height);
-            c.font = "bold 14px monospace";
-            c.fillStyle = "#00FF66";
+        property int mxSlot: 0
+        readonly property int cols: Math.floor(width / 14)
+        Rectangle { id: mxBg; anchors.fill: parent; color: "black"; opacity: 0 }
+        Repeater {
+            id: mxRep
+            model: matrixFx.visible ? matrixFx.cols * 16 : 0
+            Text {
+                id: mg
+                opacity: 0
+                color: "#00FF66"
+                font.family: "monospace"; font.bold: true; font.pixelSize: 14
+                property alias fade: mgFade
+                OpacityAnimator { id: mgFade; target: mg; from: 1; to: 0; duration: 800; easing.type: Easing.OutQuad }
+            }
+        }
+        function requestPaint() {
+            const cols = matrixFx.cols;
+            if (matrixFx.clearNext) {
+                matrixFx.clearNext = false; matrixFx.drops = []; mxBg.opacity = 0;
+                for (let i = 0; i < mxRep.count; i++) { const it = mxRep.itemAt(i); it.fade.stop(); it.opacity = 0; }
+            }
+            mxBg.opacity = 1 - (1 - mxBg.opacity) * 0.87;
+            const drops = matrixFx.drops;
+            if (drops.length !== cols) for (let i = drops.length; i < cols; i++) drops.push(Math.random() * -40);
             const chars = "01アイウエオカキクケコサシスセソ1337H4X0R$#@%";
             for (let i = 0; i < cols; i++) {
-                c.fillText(chars[Math.floor(Math.random() * chars.length)], i * 14, drops[i] * 14);
+                const it = mxRep.itemAt(i * 16 + matrixFx.mxSlot);
+                if (it && drops[i] > 0) {
+                    it.text = chars[Math.floor(Math.random() * chars.length)];
+                    it.x = i * 14; it.y = drops[i] * 14 - 13;
+                    it.fade.restart();
+                }
                 if (drops[i] * 14 > height && Math.random() > 0.97) drops[i] = 0;
                 drops[i] += 1;
             }
+            matrixFx.mxSlot = (matrixFx.mxSlot + 1) % 16;
         }
     }
 
@@ -1272,7 +1298,7 @@ PanelWindow {
         Rectangle { x: win.width * 0.06; y: win.height * 0.68; width: win.width * 0.34; height: 80; radius: height / 2; color: "#9ACD7A"; border.color: "#6FA552"; border.width: 4 }
 
         // Claude selvatico
-        Canvas {
+        GCanvas {
             id: enemy
             property real p: 14
             width: 12 * p; height: 8 * p
@@ -1303,7 +1329,8 @@ PanelWindow {
         }
 
         // il tuo "pokémon": il CURSORE
-        Canvas {
+        GCanvas {
+            cached: true
             id: cursorMon
             width: 150; height: 230
             y: win.height * 0.68 + 40 - height
@@ -1322,7 +1349,8 @@ PanelWindow {
         }
 
         // la ball
-        Canvas {
+        GCanvas {
+            cached: true
             id: pokeBall
             z: 5
             width: 28; height: 28
@@ -1356,7 +1384,7 @@ PanelWindow {
         NumberAnimation { id: enemyAbsorb; target: enemy; property: "scale"; to: 0; duration: 260; easing.type: Easing.InBack }
 
         // l'omino in cui si trasforma il cursore
-        Canvas {
+        GCanvas {
             id: dancer
             visible: false
             property real p: 13
@@ -1601,6 +1629,8 @@ PanelWindow {
         function idol(): void { win.resetAll(); win.doIdol(); }
         function poke(): void { win.forceNumber("poke"); }
         function spawn(): void { win.spawnClaude(); }
+        function spawnMany(n: int): void { for (let i = 0; i < n; i++) win.spawnClaude(); }   // stress test
+        function bench(): string { const t0 = Date.now(); for (let i = 0; i < 50; i++) { win.maskKey = ""; win.updateCrowdMask(Date.now()); } const t1 = Date.now(); for (let i = 0; i < 50; i++) win.crowdTick(); const t2 = Date.now(); const t3 = Date.now(); return "mask " + ((t1 - t0) / 50).toFixed(2) + " ms, tick " + ((t2 - t1) / 50).toFixed(2) + " ms, beat " + ((t3 - t2) / 50).toFixed(2) + " ms, regions " + win.crowdRegs.length; }
         function keeho(): void { win.spawnKeeho(); }
         function sam(): void { win.spawnSam(); }
         function clear(): void { win.clearCrowd(); }
@@ -1829,7 +1859,7 @@ PanelWindow {
     }
 
     // portale
-    Canvas {
+    ShaderEffect {          // disegnato da shaders/portal.frag
         id: portal
         z: 50
         visible: win.portalOn
@@ -1837,34 +1867,16 @@ PanelWindow {
         x: win.width / 2 - width / 2
         y: win.height / 2 - height / 2
         scale: 0
-        onPaint: {
-            const c = getContext("2d");
-            c.reset();
-            const cx = width / 2, cy = height / 2;
-            const g = c.createRadialGradient(cx, cy, 5, cx, cy, width / 2);
-            g.addColorStop(0, "#0D0221"); g.addColorStop(0.6, "#2A0A5E"); g.addColorStop(1, "rgba(124,77,255,0)");
-            c.fillStyle = g;
-            c.beginPath(); c.ellipse(0, 0, width, height); c.fill();
-            for (let i = 0; i < 4; i++) {
-                c.strokeStyle = ["#B388FF", "#7C4DFF", "#7FDBFF", "#E040FB"][i];
-                c.lineWidth = 3;
-                c.setLineDash ? c.setLineDash([18, 10]) : 0;
-                c.save();
-                c.translate(cx, cy);
-                c.rotate(win.portalAngle * (i % 2 ? -1 : 1) + i);
-                c.scale(1, height / width);
-                c.beginPath();
-                c.arc(0, 0, width / 2 - 6 - i * 12, 0, 5.2);
-                c.stroke();
-                c.restore();
-            }
-        }
+        property real angle: win.portalAngle
+        property size size: Qt.size(width, height)
+        fragmentShader: Qt.resolvedUrl("shaders/portal.frag.qsb")
+        function requestPaint() {}
         NumberAnimation on scale { id: portalOpenAnim; running: false; from: 0; to: 1; duration: 500; easing.type: Easing.OutBack }
         NumberAnimation on scale { id: portalCloseAnim; running: false; to: 0; duration: 400; easing.type: Easing.InBack }
     }
 
     // il Claude che esce dal portale e schiocca le dita
-    Canvas {
+    GCanvas {
         id: portalClaude
         z: 51
         property real p: 9
@@ -1930,57 +1942,335 @@ PanelWindow {
     property int swapIdx: -1                // Claude della folla "prestato" al Claude principale
     property int dragIdx: -1                // Claude della folla tenuto in mano (drag and drop)
 
+    // ----- motore della folla -----
+    // Pensato per reggere migliaia di Claude:
+    //  - chi cammina non viene mosso da JavaScript a ogni frame: riceve un segmento
+    //    "da x0 a x1 in N ms" e lo anima un XAnimator nel thread di rendering;
+    //  - ogni Claude è una sola Image su una texture già pronta: posa, ciglia e gambe si
+    //    scelgono cambiando l'allineamento (nessun caricamento, nessun ridisegno);
+    //  - le gambe cambiano passo a rotazione: 1/9 della folla per frame;
+    //  - le zone cliccabili sono una griglia unita in pochi rettangoli, non una per Claude;
+    //  - JavaScript interviene solo agli "eventi": bordo, pausa, giravolta, salto,
+    //    battito di ciglia, atterraggio, clic. Solo chi cade o è in mano fa fisica per frame.
+    readonly property real cH: 28
+    // battito delle gambe: un solo timer per tutta la folla
+    property int legTick: 0
+    readonly property real cW: 48
+    function expR(mean) { return -Math.log(1 - Math.random()) * mean; }
+    function cItem(c) { return c.it || crowdRep.itemAt(c.i); }
+    // x attuale di un Claude (chi cammina è animato dalla GPU: la si calcola dal tempo)
+    function curX(c, now) {
+        if (c.st !== "walk" || c.paused) return c.x;
+        return c.x + c.dir * c.speed * 0.06 * Math.min(Math.max(0, now - c.t0), c.dur);
+    }
+    function settle(c, now) {
+        if (c.st === "walk") { c.x = curX(c, now); c.t0 = now; c.dur = 0; }
+        const it = cItem(c);
+        if (it) it.stopAt(c.x, c.y);
+    }
+    // Texture 3x3 per look (vedi bakeNext). Con fillMode Pad l'Image mostra una sola cella:
+    //   riga in alto    = camminata        (sinistra: gambe giù, destra: gambe su)
+    //   riga in mezzo   = camminata, occhi chiusi
+    //   riga in basso   = in mano (sinistra/destra) e caduta (centro)
+    // Posa, ciglia e gambe = solo allineamenti: la texture (source) non cambia mai.
+    function setLook(c) {
+        const it = cItem(c);
+        if (!it) return;
+        const u = sprites[c.look];
+        c.needLook = !u;
+        if (u && it.src !== u) it.src = u;
+        let va, ha;
+        if (c.st === "fall") { va = 0x40; ha = 0x4; }                       // basso, centro
+        else if (c.st === "drag") { va = 0x40; ha = c.lf ? 0x2 : 0x1; }
+        else { va = c.blinkOn ? 0x80 : 0x20; ha = (!c.paused && c.lf) ? 0x2 : 0x1; }
+        const im = c.img;
+        if (im) {
+            if (c.va !== va) { c.va = va; im.verticalAlignment = va; }
+            if (c.ha !== ha) { c.ha = ha; im.horizontalAlignment = ha; }
+        }
+        if (it.dir !== c.dir) it.dir = c.dir;
+    }
+    function startSeg(c, now) {
+        c.t0 = now; c.paused = false;
+        const v = c.speed * 0.06;
+        const room = Math.max(0, c.dir > 0 ? c.hi - c.x : c.x - c.lo);
+        let t = room / v, ev = "edge";
+        const tp = expR(4200); if (tp < t) { t = tp; ev = "pause"; }
+        const tt = expR(5500); if (tt < t) { t = tt; ev = "turn"; }
+        if (c.ground && plats.length > 0) { const tj = expR(11000); if (tj < t) { t = tj; ev = "jump"; } }
+        c.dur = t; c.tEv = now + t; c.ev = ev;
+        const it = cItem(c);
+        if (it) it.walkTo(c.x, c.x + c.dir * v * t, t);
+        setLook(c);
+    }
+    function land(c, y, p, now) {
+        c.st = "walk"; c.y = y - cH; c.vx = 0; c.vy = 0;
+        c.ground = !p;
+        c.lo = p ? Math.max(0, p.x1 - cW / 2) : 0;
+        c.hi = p ? Math.min(win.width - cW, p.x2 - cW / 2) : win.width - cW;
+        c.x = Math.max(c.lo, Math.min(c.hi, c.x));
+        const it = cItem(c);
+        if (it) it.stopAt(c.x, c.y);
+        startSeg(c, now);
+    }
+    function toFall(c, vx, vy, now) {
+        settle(c, now || Date.now());
+        c.st = "fall"; c.paused = false; c.vx = vx; c.vy = vy; c.y -= 1;
+        setLook(c);
+    }
+    function walkEvent(c, now) {
+        if (c.paused) { startSeg(c, now); return; }          // fine della pausa
+        c.x = curX(c, now);
+        c.t0 = now; c.dur = 0;
+        switch (c.ev) {
+        case "edge":
+            if (!c.ground && Math.random() >= 0.6) { toFall(c, c.dir * c.speed, 0, now); c.y += 1; return; }
+            c.dir = -c.dir; startSeg(c, now); return;
+        case "turn":
+            c.dir = -c.dir; startSeg(c, now); return;
+        case "pause": {
+            c.paused = true;
+            c.tEv = now + rnd(40, 130) * 16.7;
+            const it = cItem(c);
+            if (it) it.stopAt(c.x, c.y);
+            setLook(c);
+            return;
+        }
+        case "jump": {                                       // super salto sopra una finestra
+            const p = pick(plats), foot = c.y + cH, cx = c.x + cW / 2;
+            const h = foot - p.y + 30;
+            const vy = -Math.sqrt(2 * 0.45 * h);
+            const t = (-vy / 0.45) + Math.sqrt(2 * 30 / 0.45);
+            toFall(c, ((p.x1 + p.x2) / 2 - cx) / t, vy, now);
+            return;
+        }
+        }
+    }
+    // le finestre si sono spostate: chi cammina sopra una finestra ricontrolla il suo appoggio
+    function recheckPlats() {
+        const now = Date.now();
+        for (const c of crowd) {
+            if (c.st !== "walk" || c.ground) continue;
+            const x = curX(c, now);
+            const p = supportAt(x + cW / 2, c.y + cH);
+            c.x = x; c.t0 = now; c.dur = 0;
+            if (!p) { toFall(c, c.dir * c.speed, 0, now); c.y += 1; continue; }
+            c.lo = Math.max(0, p.x1 - cW / 2); c.hi = Math.min(win.width - cW, p.x2 - cW / 2);
+            c.x = Math.max(c.lo, Math.min(c.hi, c.x));
+            if (c.paused) { const it = cItem(c); if (it) it.stopAt(c.x, c.y); }
+            else startSeg(c, now);
+        }
+    }
+    // quale Claude c'è sotto al punto (x, y)? (dall'ultimo, che sta sopra)
+    function crowdAt(x, y) {
+        const now = Date.now();
+        for (let i = crowd.length - 1; i >= 0; i--) {
+            const c = crowd[i], cx = curX(c, now);
+            const top = c.skin !== "" ? c.y - 14 : c.y - 2;
+            if (x >= cx - 2 && x <= cx + cW + 2 && y >= top && y <= c.y + cH + 4) return i;
+        }
+        return -1;
+    }
+
     // drag and drop: tieni premuto (o trascina) un Claude della folla, rilascialo dove vuoi.
     // Se lo lanci con uno scatto vola via con la stessa velocità.
     function grabClaude(i) {
         const c = crowd[i];
         if (!c) return;
+        settle(c, Date.now());
         dragIdx = i;
-        c.st = "drag"; c.vx = 0; c.vy = 0; c.px = c.x; c.py = c.y; c.pause = 0; c.wasOn = false;
+        c.st = "drag"; c.vx = 0; c.vy = 0; c.px = c.x; c.py = c.y; c.paused = false;
+        setLook(c);
     }
     function dragClaude(i, x, y) {
         const c = crowd[i];
         if (!c || c.st !== "drag") return;
-        c.x = Math.max(0, Math.min(win.width - 48, x));
+        c.x = Math.max(0, Math.min(win.width - cW, x));
         c.y = Math.max(0, Math.min(win.height - 30, y));
+        const it = cItem(c);
+        if (it) { it.x = c.x; it.y = c.y; }
     }
     function dropClaude(i) {
         const c = crowd[i];
         dragIdx = -1;
         if (!c || c.st !== "drag") return;
-        c.st = "fall"; c.wasOn = false;
+        c.st = "fall";
         c.vx = Math.max(-14, Math.min(14, c.vx));
         c.vy = Math.max(-16, Math.min(14, c.vy));
+        setLook(c);
         if (Math.abs(c.vx) + Math.abs(c.vy) > 10) spawn(8, c.x + 24, c.y + 14, ["#FFFFFF", "#FFE7A8"], "confetti");
     }
 
-    Component { id: crowdRegComp; Region { width: 48; height: 28 } }
+    Component { id: crowdRegComp; Region { x: -100; y: -100; width: 1; height: 1 } }
+    ListModel { id: crowdModel }
+    property int regTick: 0
+    property string maskKey: ""
+
+    // Zone cliccabili della folla. NON una Region per Claude: con migliaia di Region
+    // Quickshell ricalcola di continuo la maschera (costava il 30% di CPU a 3000 Claude).
+    // Lo schermo è diviso in celle da 16 px: si segnano quelle occupate, si uniscono in
+    // strisce orizzontali e poi le strisce uguali una sopra l'altra. Restano poche decine
+    // di rettangoli qualunque sia la folla. Quale Claude hai cliccato lo decide crowdAt()
+    // con le posizioni esatte.
+    readonly property int maskCell: 16
+    property var maskGrid: null
+    function updateCrowdMask(now) {
+        const C = maskCell, cols = Math.ceil(win.width / C) + 2, rows = Math.ceil(win.height / C) + 2;
+        // 1) impronte uniche: molti Claude occupano le stesse celle, si segnano una volta sola.
+        //    NB: niente proprietà QML dentro il ciclo (ogni lettura passa dal motore QML).
+        const cr = crowd, n = cr.length, seen = new Set();
+        for (let i = 0; i < n; i++) {
+            const c = cr[i];
+            let xa = c.x, xb = c.x;
+            if (c.st === "walk" && !c.paused) {      // dove sarà fra 250 ms: la zona copre tutto il tragitto
+                const v = c.dir * c.speed * 0.06;
+                xa = c.x + v * Math.min(Math.max(0, now - c.t0), c.dur);
+                xb = c.x + v * Math.min(Math.max(0, now + 250 - c.t0), c.dur);
+                if (xb < xa) { const t = xa; xa = xb; xb = t; }
+            }
+            let k0 = ((xa - 4) / C) | 0, r0 = ((c.y - (c.skin !== "" ? 16 : 4)) / C) | 0;
+            const dk = Math.min(7, (((xb + 52) / C) | 0) - k0), dr = Math.min(7, (((c.y + 32) / C) | 0) - r0);
+            if (k0 < 0) k0 = 0; if (r0 < 0) r0 = 0;
+            seen.add(((r0 * cols + k0) * 8 + dk) * 8 + dr);
+        }
+        // 2) griglia di celle occupate (array normale: più veloce dei typed array in QML)
+        let g = maskGrid;
+        if (!g || g.length !== cols * rows) { g = new Array(cols * rows); maskGrid = g; }
+        g.fill(0);
+        for (const id of seen) {
+            const dr = id % 8, dk = ((id - dr) / 8) % 8, cell = (((id - dr) / 8) - dk) / 8;
+            const k0 = cell % cols, r0 = (cell - k0) / cols;
+            const k1 = Math.min(cols - 1, k0 + dk), r1 = Math.min(rows - 1, r0 + dr);
+            for (let r = r0; r <= r1; r++) { const o = r * cols; for (let k = k0; k <= k1; k++) g[o + k] = 1; }
+        }
+        const rects = [];
+        let open = {};
+        for (let r = 0; r < rows; r++) {
+            const next = {}, o = r * cols;
+            let k = 0;
+            while (k < cols) {
+                if (!g[o + k]) { k++; continue; }
+                const k0 = k;
+                while (k < cols && g[o + k]) k++;
+                const key = k0 + "," + k;
+                const prev = open[key];
+                if (prev !== undefined) { rects[prev][3] += C; next[key] = prev; }     // allunga la striscia di sopra
+                else { next[key] = rects.length; rects.push([k0 * C, r * C, (k - k0) * C, C]); }
+            }
+            open = next;
+        }
+        const key = rects.join(";");
+        if (key === maskKey) return;
+        maskKey = key;
+        if (rects.length > crowdRegs.length) {           // il pool di Region cresce solo se serve
+            const add = [];
+            for (let i = crowdRegs.length; i < rects.length + 8; i++) add.push(crowdRegComp.createObject(win));
+            crowdRegs = crowdRegs.concat(add);
+        }
+        for (let i = 0; i < crowdRegs.length; i++) {
+            const r = crowdRegs[i], q = rects[i];
+            if (q) { r.x = q[0]; r.y = q[1]; r.width = q[2]; r.height = q[3]; }
+            else if (r.x !== -100) { r.x = -100; r.y = -100; r.width = 1; r.height = 1; }
+        }
+    }
+
+    // ----- texture delle pose -----
+    // Ogni look (colore + travestimento) ha UNA texture 3x3 con tutte le pose, renderizzata
+    // dalla GPU una volta sola con grabToImage a partire da ClaudeLook.qml. Ogni Claude è
+    // poi una sola Image: niente rettangoli, e i Claude con lo stesso look finiscono nella
+    // stessa draw call. (Provati e scartati: AnimatedSprite e uno ShaderEffect per Claude,
+    // che la GPU non raggruppa: con 3000 Claude il rendering andava al 99-130%.)
+    readonly property int lookPadX: 4
+    readonly property int lookPadTop: 18
+    readonly property int lookW: 56
+    readonly property int lookH: 48
+    readonly property real lookDpr: Math.max(1, win.devicePixelRatio || 1)   // pixel della texture per pixel logico
+    readonly property string spriteDir: Quickshell.env("XDG_RUNTIME_DIR") || "/tmp"
+    property var sprites: ({})          // look -> url della texture 3x3
+    property var looksQueued: ({})
+    property var bakeQueue: []
+    property bool baking: false
+    function queueLook(col, skin) {
+        const look = String(col) + "/" + (skin || "");
+        if (look in looksQueued) return;
+        looksQueued[look] = true;
+        bakeQueue.push({ look: look, col: col, skin: skin || "" });
+        if (!baking) bakeNext();
+    }
+    function bakeNext() {
+        const job = bakeQueue.shift();
+        if (!job) { baking = false; return; }
+        baking = true;
+        for (let i = 0; i < stampGrid.count; i++) {
+            const st = stampGrid.itemAt(i);
+            st.col = job.col; st.skin = job.skin;
+        }
+        const ok = stampFrame.grabToImage((res) => {
+            // "@2x": Qt sa che la texture è ad alta densità e la mostra alla dimensione logica giusta
+            const f = win.spriteDir + "/mc-" + job.look.replace(/[^A-Za-z0-9]+/g, "_")
+                      + (win.lookDpr > 1 ? "@" + win.lookDpr + "x" : "") + ".png";
+            if (res.saveToFile(f)) {
+                sprites[job.look] = "file://" + f;
+                for (const c of crowd) if (c.look === job.look) setLook(c);
+            }
+            bakeNext();
+        }, Qt.size(3 * win.lookW, 3 * win.lookH));   // grabToImage moltiplica già per la scala dello schermo
+        if (!ok) { bakeQueue.unshift(job); bakeRetry.restart(); }   // finestra non ancora pronta
+    }
+    Timer { id: bakeRetry; interval: 100; onTriggered: win.bakeNext() }
+    // lo stampo 3x3: fuori dallo schermo, usato solo per le grab
+    Item {
+        id: stampFrame
+        x: -1000; y: -1000
+        width: 3 * win.lookW; height: 3 * win.lookH
+        Repeater {
+            id: stampGrid
+            //        [colonna, riga, fotogramma, ciglia, caduta, in mano]
+            model: [[0, 0, 0, 0, 0, 0], [2, 0, 1, 0, 0, 0],
+                    [0, 1, 0, 1, 0, 0], [2, 1, 1, 1, 0, 0],
+                    [0, 2, 0, 0, 1, 1], [1, 2, 0, 0, 1, 0], [2, 2, 1, 0, 1, 1]]
+            ClaudeLook {
+                required property var modelData
+                x: modelData[0] * win.lookW + win.lookPadX
+                y: modelData[1] * win.lookH + win.lookPadTop
+                frame: modelData[2]; blink: modelData[3] === 1
+                falling: modelData[4] === 1; held: modelData[5] === 1
+            }
+        }
+    }
+    Component.onCompleted: {
+        for (const c of ["#D97757", "#E0855F", "#C96A4B", "#E89A73"]) queueLook(c, "");
+        queueLook("#D97757", "keeho");
+        queueLook("#9BDB5A", "312");
+    }
 
     // clic su un Claude della folla: si scambia di posto col Claude principale,
     // così fa le stesse animazioni proprio lì dov'è
     function crowdClick(i, cx, cy) {
         const c = crowd[i];
         if (!c) return;
+        const now = Date.now();
         if (c.skin !== "") {
-            // resta Keeho: saltino e cuoricini rosa
+            // resta travestito: saltino e cuoricini rosa
             spawn(14, cx, cy - 6, ["#F7A8C4", "#FFD1E0", "#FFFFFF"], "confetti");
-            if (c.st === "walk") { c.st = "fall"; c.vy = -7; c.vx = 0; c.y -= 1; c.wasOn = false; }
+            if (c.st === "walk") toFall(c, 0, -7, now);
             return;
         }
         if (claude.busy !== "" || win.fullInput || win.battleInput || swapIdx >= 0 || c.st !== "walk") {
             // il principale è occupato: un saltino di sorpresa
-            if (c.st === "walk") { c.st = "fall"; c.vy = -6; c.vx = 0; c.y -= 1; c.wasOn = false; }
+            if (c.st === "walk") toFall(c, 0, -6, now);
             return;
         }
-        const ground = win.height - 2 - 28;
+        settle(c, now);
+        const ground = win.height - 2;
         const tx = c.x, ty = c.y, tdir = c.dir;
-        c.x = claude.x; c.y = ground; c.dir = claude.dir; c.st = "walk"; c.pause = 0; c.wasOn = false;
+        c.x = claude.x; c.dir = claude.dir;
+        land(c, ground, null, now);
         hopAnim.stop(); claude.hop = 0;
         claude.x = tx; claude.dir = tdir;
-        if (Math.abs(ty - ground) < 3) claude.free = false;
+        if (Math.abs(ty - (ground - cH)) < 3) claude.free = false;
         else { claude.freeY = ty; claude.free = true; }
         swapIdx = i;
-        crowdTick();
         react(cx, cy);
     }
     function swapBack() {
@@ -1988,13 +2278,16 @@ PanelWindow {
         swapIdx = -1;
         const c = crowd[i];
         if (c) {
+            const now = Date.now();
+            settle(c, now);
             const tx = c.x;
-            c.x = claude.x; c.y = claude.y; c.dir = claude.dir;
-            c.st = "fall"; c.vy = 0; c.vx = 0; c.wasOn = false;
+            c.st = "fall"; c.x = claude.x; c.y = claude.y; c.dir = claude.dir; c.vx = 0; c.vy = 0; c.paused = false;
+            const it = cItem(c);
+            if (it) it.stopAt(c.x, c.y);
+            setLook(c);
             claude.x = Math.max(0, Math.min(win.width - claude.width, tx));
         }
         claude.free = false; claude.hop = 0;
-        crowdTick();
     }
     Connections {
         target: claude
@@ -2006,17 +2299,24 @@ PanelWindow {
 
     function spawnClaude(opt) {
         const o = opt || {};
-        crowd.push({
+        const c = {
+            i: crowd.length,
             x: o.x !== undefined ? o.x : rnd(0, win.width - 48), y: o.y !== undefined ? o.y : -40,
             vx: o.vx !== undefined ? o.vx : rnd(-1, 1), vy: o.vy || 0,
             dir: Math.random() < 0.5 ? 1 : -1, st: "fall", speed: rnd(0.6, 1.5),
-            frame: 0, ft: 0, pause: 0, blink: 0, wasOn: false,
+            t0: 0, dur: 0, tEv: 0, ev: "", paused: false, ground: true, lo: 0, hi: 0,
+            blinkOn: false, bEv: Date.now() + expR(2800), needLook: true,
             col: o.col ? o.col : o.skin ? "#D97757" : pick(["#D97757", "#D97757", "#D97757", "#E0855F", "#C96A4B", "#E89A73"]),
             skin: o.skin || ""
-        });
+        };
+        c.look = String(c.col) + "/" + c.skin;
+        if (!(c.look in looksQueued)) queueLook(c.col, c.skin);
+        crowd.push(c);
         crowdCount = crowd.length;
-        crowdRegs = crowdRegs.concat([crowdRegComp.createObject(win, { x: -100, y: -100 })]);
-        if (!o.skin) poof(crowd[crowd.length - 1].x + 24, 20);
+        crowdModel.append({});           // crea solo il nuovo Claude, non ricrea la folla
+        setLook(c);
+        // il "poof" bianco: niente fumo extra se ne stanno spawnando a raffica
+        if (!o.skin && particles.length < 300) poof(c.x + 24, 20);
     }
 
     // ---------- Photocard di Keeho ----------
@@ -2042,12 +2342,14 @@ PanelWindow {
         spawnClaude({ x: cx - 24, y: card.y - 30, vx: side * rnd(1.5, 3.5), vy: -rnd(7, 10), skin: "keeho" });
     }
     function clearCrowd() {
-        for (const c of crowd) poof(c.x + 24, c.y + 14);
+        const now = Date.now();
+        for (const c of crowd) if (particles.length < 600) poof(curX(c, now) + 24, c.y + 14);
         crowd = [];
         crowdCount = 0;
+        crowdModel.clear();
         dragIdx = -1;
         const old = crowdRegs;
-        crowdRegs = [];
+        crowdRegs = []; maskKey = "";
         for (const r of old) r.destroy();
     }
 
@@ -2117,6 +2419,7 @@ PanelWindow {
         out.push({ x1: card.x + 4, x2: card.x + card.width - 4, y: card.y });
         out.push({ x1: card2.x + card2.width * 0.3, x2: card2.x + card2.width * 0.7, y: card2.y + 4 });
         plats = out.map(p => ({ x1: Math.max(0, p.x1), x2: Math.min(W, p.x2), y: p.y })).filter(p => p.x2 - p.x1 > 30 && p.y > 0 && p.y < win.height - 40);
+        recheckPlats();
     }
 
     function supportAt(cx, foot) {
@@ -2125,89 +2428,52 @@ PanelWindow {
     }
 
     function crowdTick() {
-        if (crowd.length === 0) return;
-        const H = 28, Wd = 48, ground = win.height - 2;
-        for (const c of crowd) {
-            const cx = c.x + Wd / 2;
-            if (c.st === "drag") {
+        const cr = crowd, n = cr.length;
+        if (n === 0) return;
+        const now = Date.now(), ground = win.height - 2, W = win.width, cH = 28, cW = 48, pl = plats;
+        const lt0 = legTick;
+        const rt = (regTick + 1) % 15;              // zone cliccabili: 4 volte al secondo (coprono il tragitto)
+        regTick = rt;
+        for (let i = 0; i < n; i++) {
+            const c = cr[i];
+            if (c.st === "walk") {
+                if (now >= c.tEv) walkEvent(c, now);
+                if (now >= c.bEv) {                  // battito di ciglia
+                    c.blinkOn = !c.blinkOn;
+                    c.bEv = now + (c.blinkOn ? 130 : expR(2800));
+                    setLook(c);
+                }
+            } else if (c.st === "fall") {
+                const cx = c.x + cW / 2, prevFoot = c.y + cH;
+                c.vy = Math.min(c.vy + 0.45, 14);
+                c.y += c.vy; c.x += c.vx;
+                if (c.x < 0) { c.x = 0; c.vx = Math.abs(c.vx); }
+                if (c.x > W - cW) { c.x = W - cW; c.vx = -Math.abs(c.vx); }
+                const foot = c.y + cH;
+                let landed = false;
+                if (c.vy > 0) {
+                    for (const p of pl)
+                        if (cx >= p.x1 && cx <= p.x2 && prevFoot <= p.y + 1 && foot >= p.y) { land(c, p.y, p, now); landed = true; break; }
+                    if (!landed && foot >= ground) { land(c, ground, null, now); landed = true; }
+                }
+                if (!landed) { const it = cItem(c); if (it) { it.x = c.x; it.y = c.y; } }
+            } else if (c.st === "drag") {
+                if ((lt0 & 3) === 0 && c.img) { c.lf ^= 1; c.ha = c.lf ? 2 : 1; c.img.horizontalAlignment = c.ha; }   // scalcia
                 // velocità stimata dal movimento del mouse, per il lancio
                 c.vx = 0.6 * c.vx + 0.4 * (c.x - c.px);
                 c.vy = 0.6 * c.vy + 0.4 * (c.y - c.py);
                 c.px = c.x; c.py = c.y;
-                c.ft += 1;
-                if (c.ft % 4 === 0) c.frame = 1 - c.frame;   // scalcia le gambe
-                continue;
             }
-            if (c.st === "fall") {
-                const prevFoot = c.y + H;
-                c.vy = Math.min(c.vy + 0.45, 14);
-                c.y += c.vy; c.x += c.vx;
-                if (c.x < 0) { c.x = 0; c.vx = Math.abs(c.vx); }
-                if (c.x > win.width - Wd) { c.x = win.width - Wd; c.vx = -Math.abs(c.vx); }
-                const foot = c.y + H;
-                if (c.vy > 0) {
-                    let landY = null;
-                    for (const p of plats)
-                        if (cx >= p.x1 && cx <= p.x2 && prevFoot <= p.y + 1 && foot >= p.y) { landY = p.y; break; }
-                    if (landY === null && foot >= ground) landY = ground;
-                    if (landY !== null) { c.y = landY - H; c.vy = 0; c.vx = 0; c.st = "walk"; }
-                }
-                continue;
-            }
-            // camminata
-            c.ft += 1;
-            if (c.pause > 0) { c.pause -= 1; }
-            else {
-                c.x += c.dir * c.speed;
-                if (c.ft % 9 === 0) c.frame = 1 - c.frame;
-            }
-            if (Math.random() < 0.004) c.pause = 40 + Math.floor(Math.random() * 90);
-            if (Math.random() < 0.003) c.dir = -c.dir;
-            if (c.blink > 0) c.blink -= 1; else if (Math.random() < 0.006) c.blink = 8;
-            const foot = c.y + H;
-            const onGround = Math.abs(foot - ground) < 3;
-            if (onGround) {
-                if (c.x < 0) { c.x = 0; c.dir = 1; }
-                if (c.x > win.width - Wd) { c.x = win.width - Wd; c.dir = -1; }
-                // ogni tanto un super salto sopra una finestra
-                if (plats.length > 0 && Math.random() < 0.0015) {
-                    const p = pick(plats);
-                    const h = foot - p.y + 30;
-                    c.vy = -Math.sqrt(2 * 0.45 * h);
-                    const t = (-c.vy / 0.45) + Math.sqrt(2 * 30 / 0.45);
-                    c.vx = ((p.x1 + p.x2) / 2 - cx) / t;
-                    c.st = "fall";
-                    c.y -= 1;
-                }
-                c.wasOn = true;
-                continue;
-            }
-            const sup = supportAt(c.x + Wd / 2, foot);
-            if (sup) {
-                c.wasOn = true;
-                if (c.x + Wd / 2 < 2 || c.x + Wd / 2 > win.width - 2) c.dir = -c.dir;
-            } else if (c.wasOn && supportAt(c.x + Wd / 2 - c.dir * c.speed * 2, foot) && Math.random() < 0.6) {
-                // arrivato al bordo della finestra: torna indietro...
-                c.x -= c.dir * c.speed * 2; c.dir = -c.dir;
-            } else {
-                // ...oppure si butta giù (o la finestra è sparita)
-                c.st = "fall"; c.vy = 0; c.vx = c.dir * c.speed; c.wasOn = false;
-            }
+            if (c.needLook) setLook(c);              // texture non ancora pronta allo spawn
         }
-        // aggiorna solo posizione e stato dei Claude (niente ridisegno)
-        for (let i = 0; i < crowd.length; i++) {
-            const it = crowdRep.itemAt(i);
-            if (!it) continue;
-            const c = crowd[i];
-            it.x = c.x; it.y = c.y;
-            it.dir = c.dir;
-            it.frame = ((c.st === "walk" && c.pause === 0) || c.st === "drag") ? c.frame : 0;
-            it.blink = c.blink > 0 && c.st !== "drag";
-            it.falling = c.st === "fall" || c.st === "drag";
-            it.held = c.st === "drag";
-            const r = crowdRegs[i];
-            if (r && (r.x !== Math.round(c.x) || r.y !== Math.round(c.y))) { r.x = Math.round(c.x); r.y = Math.round(c.y); }
+        // gambe: a ogni frame 1/9 della folla cambia passo (ognuno ogni ~150 ms, sfasati)
+        const lt = (legTick + 1) % 9;
+        legTick = lt;
+        for (let i = lt; i < n; i += 9) {
+            const c = cr[i];
+            if (c.st === "walk" && !c.paused && c.img) { c.lf ^= 1; c.ha = c.lf ? 2 : 1; c.img.horizontalAlignment = c.ha; }
         }
+        if (rt === 0) updateCrowdMask(now);
     }
 
     Item {
@@ -2228,10 +2494,10 @@ PanelWindow {
         Rectangle { x: 5; y: 7; width: parent.width - 6; height: parent.height - 6; radius: 10; color: "#000000"; opacity: 0.28 }
 
         // nastro rosa a pieghe
-        Canvas {
+        GCanvas {
+            cached: true
             id: ribbon
             anchors.fill: parent
-            renderTarget: Canvas.FramebufferObject
             onPaint: {
                 const ctx = getContext("2d");
                 const W = width, H = height, b = 18;   // larghezza nastro
@@ -2346,9 +2612,9 @@ PanelWindow {
         Rectangle { x: 5; y: 7; width: parent.width - 6; height: parent.height - 6; radius: width / 2; color: "#000000"; opacity: 0.28 }
 
         // nastro rosa a pieghe tutto attorno
-        Canvas {
+        GCanvas {
+            cached: true
             anchors.fill: parent
-            renderTarget: Canvas.FramebufferObject
             onPaint: {
                 const ctx = getContext("2d");
                 const W = width, c = W / 2, b = 16;
@@ -2432,159 +2698,74 @@ PanelWindow {
     Item {
         z: 9
         anchors.fill: parent
+        MouseArea {
+            id: crowdMa
+            anchors.fill: parent
+            z: 1
+            enabled: win.crowdCount > 0 && !win.fullInput && !win.battleInput
+            cursorShape: win.dragIdx >= 0 ? Qt.ClosedHandCursor : Qt.PointingHandCursor
+            property int hit: -1
+            property real sx: 0
+            property real sy: 0
+            property real offX: 0
+            property real offY: 0
+            onPressed: (m) => {
+                const i = win.crowdAt(m.x, m.y);
+                if (i < 0) { m.accepted = false; return; }      // nessun Claude: passa sotto
+                hit = i; sx = m.x; sy = m.y;
+                const c = win.crowd[i];
+                offX = m.x - win.curX(c, Date.now()); offY = m.y - c.y;
+                crowdHold.restart();
+            }
+            onPositionChanged: (m) => {
+                if (hit < 0) return;
+                if (crowdHold.running && Math.hypot(m.x - sx, m.y - sy) > 6) { crowdHold.stop(); win.grabClaude(hit); }
+                if (win.dragIdx === hit) win.dragClaude(hit, m.x - offX, m.y - offY);
+            }
+            onReleased: (m) => {
+                if (crowdHold.running) { crowdHold.stop(); win.crowdClick(hit, m.x, m.y); }
+                else if (win.dragIdx === hit) win.dropClaude(hit);
+                hit = -1;
+            }
+            onCanceled: { crowdHold.stop(); if (win.dragIdx === hit) win.dropClaude(hit); hit = -1; }
+            Timer { id: crowdHold; interval: 250; onTriggered: if (crowdMa.hit >= 0) win.grabClaude(crowdMa.hit) }
+        }
         Repeater {
             id: crowdRep
-            model: win.crowdCount
+            model: crowdModel
+            // un Claude della folla = una Image (texture già pronta) + un XAnimator
             Item {
                 id: cd
                 required property int index
+                width: 48; height: 28
                 property int dir: 1
-                property int frame: 0
-                property bool blink: false
-                property bool falling: true
-                property bool held: false
-                property color col: "#D97757"
-                property string skin: ""
+                property url src: ""
                 Component.onCompleted: {
                     const c = win.crowd[index];
-                    if (c) { col = c.col; x = c.x; y = c.y; dir = c.dir; skin = c.skin || ""; }
+                    if (c) { x = c.x; y = c.y; dir = c.dir; c.img = img; c.it = cd; c.va = 0; c.ha = 0; win.setLook(c); }
                 }
-                width: 48; height: 28
-                transform: Scale { origin.x: 24; xScale: cd.dir }
-                MouseArea {
-                    anchors.fill: parent
-                    enabled: !win.fullInput && !win.battleInput
-                    cursorShape: cd.held ? Qt.ClosedHandCursor : Qt.PointingHandCursor
-                    property real sx: 0
-                    property real sy: 0
-                    property real offX: 0
-                    property real offY: 0
-                    onPressed: (m) => {
-                        const p = mapToItem(win.contentItem, m.x, m.y);
-                        sx = p.x; sy = p.y;
-                        offX = p.x - cd.x; offY = p.y - cd.y;
-                        cdHold.restart();
-                    }
-                    onPositionChanged: (m) => {
-                        const p = mapToItem(win.contentItem, m.x, m.y);
-                        if (cdHold.running && Math.hypot(p.x - sx, p.y - sy) > 6) { cdHold.stop(); win.grabClaude(cd.index); }
-                        if (win.dragIdx === cd.index) win.dragClaude(cd.index, p.x - offX, p.y - offY);
-                    }
-                    onReleased: (m) => {
-                        if (cdHold.running) {
-                            cdHold.stop();
-                            const p = mapToItem(win.contentItem, m.x, m.y);
-                            win.crowdClick(cd.index, p.x, p.y);
-                        } else if (win.dragIdx === cd.index) win.dropClaude(cd.index);
-                    }
-                    onCanceled: { cdHold.stop(); if (win.dragIdx === cd.index) win.dropClaude(cd.index); }
-                    Timer { id: cdHold; interval: 250; onTriggered: win.grabClaude(cd.index) }
+                function walkTo(x0, x1, ms) {
+                    wa.stop();
+                    x = x0;
+                    wa.from = x0; wa.to = x1; wa.duration = Math.max(1, ms);
+                    wa.start();
                 }
-                Rectangle { x: 4; y: 0; width: 40; height: 20; color: cd.col }        // corpo
-                Rectangle { x: 0; y: 8; width: 4; height: 8; color: cd.col }          // braccia
-                Rectangle { x: 44; y: 8; width: 4; height: 8; color: cd.col }
-                Repeater {                                                             // gambe
-                    model: [8, 16, 28, 36]
-                    Rectangle {
-                        required property int modelData
-                        required property int index
-                        x: modelData; y: 20; width: 4
-                        height: cd.held ? ((index % 2 === 0) === (cd.frame === 0) ? 9 : 5) : cd.falling ? 8 : ((index % 2 === 0) === (cd.frame === 0) ? 8 : 4)
-                        color: cd.col
-                    }
-                }
-                Rectangle {                                                            // occhi
-                    x: cd.falling ? 15 : 16; y: cd.blink ? 8 : (cd.falling ? 3 : 4)
-                    width: cd.falling ? 6 : 4; height: cd.blink ? 2 : (cd.falling ? 7 : 8)
-                    color: "#141413"
-                }
-                Rectangle {
-                    x: cd.falling ? 31 : 32; y: cd.blink ? 8 : (cd.falling ? 3 : 4)
-                    width: cd.falling ? 6 : 4; height: cd.blink ? 2 : (cd.falling ? 7 : 8)
-                    color: "#141413"
-                }
-                // --- look di Keeho: cappuccio a righe, frangia, occhi azzurri, collana
-                Item {
-                    visible: cd.skin === "keeho"
-                    anchors.fill: parent
-                    // felpa a righe (parte bassa del corpo + braccia)
-                    Rectangle { x: 4; y: 12; width: 40; height: 8; color: "#E4E7EC" }
-                    Rectangle { x: 4; y: 13; width: 40; height: 2; color: "#7F8DA6" }
-                    Rectangle { x: 4; y: 17; width: 40; height: 2; color: "#7F8DA6" }
-                    Rectangle { x: 0; y: 8; width: 4; height: 8; color: "#E4E7EC" }
-                    Rectangle { x: 0; y: 10; width: 4; height: 2; color: "#7F8DA6" }
-                    Rectangle { x: 0; y: 14; width: 4; height: 2; color: "#7F8DA6" }
-                    Rectangle { x: 44; y: 8; width: 4; height: 8; color: "#E4E7EC" }
-                    Rectangle { x: 44; y: 10; width: 4; height: 2; color: "#7F8DA6" }
-                    Rectangle { x: 44; y: 14; width: 4; height: 2; color: "#7F8DA6" }
-                    // cappuccio sopra la testa
-                    Rectangle { x: 2; y: -6; width: 44; height: 7; radius: 2; color: "#E4E7EC" }
-                    Rectangle { x: 6; y: -4; width: 36; height: 2; color: "#7F8DA6" }
-                    Rectangle { x: 2; y: -2; width: 3; height: 14; color: "#E4E7EC" }
-                    Rectangle { x: 43; y: -2; width: 3; height: 14; color: "#E4E7EC" }
-                    Rectangle { x: 2; y: 3; width: 3; height: 2; color: "#7F8DA6" }
-                    Rectangle { x: 43; y: 3; width: 3; height: 2; color: "#7F8DA6" }
-                    // capelli castano scuro con frangia spettinata
-                    Rectangle { x: 5; y: 0; width: 38; height: 4; color: "#2A1A12" }
-                    Rectangle { x: 6; y: 4; width: 5; height: 3; color: "#2A1A12" }
-                    Rectangle { x: 13; y: 4; width: 8; height: 4; color: "#2A1A12" }
-                    Rectangle { x: 23; y: 4; width: 4; height: 2; color: "#3A2418" }
-                    Rectangle { x: 29; y: 4; width: 5; height: 3; color: "#2A1A12" }
-                    Rectangle { x: 37; y: 4; width: 5; height: 4; color: "#2A1A12" }
-                    // ombretto rosa
-                    Rectangle { x: 13; y: 8; width: 10; height: 5; radius: 2; color: "#EE8C9C"; opacity: 0.85 }
-                    Rectangle { x: 29; y: 7; width: 10; height: 6; radius: 2; color: "#EE8C9C"; opacity: 0.85 }
-                    // occhi azzurri (lenti a contatto)
-                    Rectangle {
-                        x: 16; y: cd.blink ? 10 : 8; width: 4; height: cd.blink ? 2 : 4
-                        color: cd.blink ? "#141413" : "#6FB3EE"
-                        Rectangle { visible: !cd.blink; x: 1; y: 1; width: 2; height: 2; color: "#141413" }
-                    }
-                    Rectangle {
-                        x: 32; y: cd.blink ? 10 : 7; width: 4; height: cd.blink ? 2 : 5
-                        color: cd.blink ? "#141413" : "#6FB3EE"
-                        Rectangle { visible: !cd.blink; x: 1; y: 2; width: 2; height: 2; color: "#141413" }
-                    }
-                    // collana d'argento con ciondolo rosa
-                    Rectangle { x: 17; y: 12; width: 14; height: 1; color: "#D5D9DF" }
-                    Rectangle { x: 22; y: 13; width: 4; height: 4; radius: 1; color: "#E58AA6"; border.color: "#9C4A63"; border.width: 1 }
-                }
-                // --- look di 312 (삼한이): antenne, ciuffo di foglie, coniglietto, occhioni
-                Item {
-                    visible: cd.skin === "312"
-                    anchors.fill: parent
-                    // antenne con le palline
-                    Rectangle { x: 10; y: -7; width: 2; height: 7; color: "#6FB33A" }
-                    Rectangle { x: 6; y: -12; width: 7; height: 7; radius: 3.5; color: "#9BDB5A"; border.color: "#3E6B22"; border.width: 1 }
-                    Rectangle { x: 36; y: -7; width: 2; height: 7; color: "#6FB33A" }
-                    Rectangle { x: 35; y: -12; width: 7; height: 7; radius: 3.5; color: "#9BDB5A"; border.color: "#3E6B22"; border.width: 1 }
-                    // ciuffo di foglie
-                    Rectangle { x: 15; y: -3; width: 18; height: 5; radius: 2.5; color: "#6FB33A" }
-                    Rectangle { x: 13; y: -1; width: 5; height: 3; radius: 1.5; color: "#6FB33A" }
-                    Rectangle { x: 30; y: -1; width: 5; height: 3; radius: 1.5; color: "#6FB33A" }
-                    // coniglietto bianco sulla testa
-                    Rectangle { x: 20; y: -16; width: 2; height: 6; radius: 1; color: "#FFFFFF"; border.color: "#555555"; border.width: 0.5 }
-                    Rectangle { x: 26; y: -16; width: 2; height: 6; radius: 1; color: "#FFFFFF"; border.color: "#555555"; border.width: 0.5 }
-                    Rectangle { x: 18; y: -11; width: 12; height: 8; radius: 4; color: "#FFFFFF"; border.color: "#555555"; border.width: 0.5 }
-                    Rectangle { x: 21; y: -8; width: 1; height: 1; color: "#222222" }
-                    Rectangle { x: 26; y: -8; width: 1; height: 1; color: "#222222" }
-                    // guancia gialla e cuore rosa
-                    Rectangle { x: 33; y: 11; width: 9; height: 7; radius: 3; color: "#F3F2A2" }
-                    Rectangle { x: 7; y: 12; width: 8; height: 7; radius: 3; color: "#F7C6CF" }
-                    // sopracciglia
-                    Rectangle { x: 14; y: 1; width: 6; height: 2; radius: 1; color: "#4E8A2A" }
-                    Rectangle { x: 29; y: 1; width: 6; height: 2; radius: 1; color: "#4E8A2A" }
-                    // occhioni neri lucidi
-                    Rectangle {
-                        x: 14; y: cd.blink ? 8 : 3; width: 7; height: cd.blink ? 2 : 10; radius: cd.blink ? 1 : 3.5
-                        color: "#141413"
-                        Rectangle { visible: !cd.blink; x: 1; y: 2; width: 3; height: 3; radius: 1.5; color: "#FFFFFF" }
-                    }
-                    Rectangle {
-                        x: 29; y: cd.blink ? 8 : 3; width: 7; height: cd.blink ? 2 : 10; radius: cd.blink ? 1 : 3.5
-                        color: "#141413"
-                        Rectangle { visible: !cd.blink; x: 1; y: 2; width: 3; height: 3; radius: 1.5; color: "#FFFFFF" }
-                    }
+                function stopAt(nx, ny) { wa.stop(); x = nx; y = ny; }
+                XAnimator { id: wa; target: cd; easing.type: Easing.Linear }
+                // una sola Image, larga un fotogramma, sulla striscia a 2 fotogrammi (salvata @2x):
+                // con fillMode Pad l'allineamento sceglie il fotogramma (sinistra = gambe giù,
+                // destra = gambe su). Cambiarlo tocca solo le coordinate della texture: niente
+                // ricaricamenti e tutta la folla resta in pochissime draw call.
+                Image {
+                    id: img
+                    x: -win.lookPadX; y: -win.lookPadTop
+                    width: win.lookW; height: win.lookH
+                    fillMode: Image.Pad
+                    horizontalAlignment: Image.AlignHCenter
+                    verticalAlignment: Image.AlignBottom
+                    source: cd.src
+                    smooth: false
+                    mirror: cd.dir < 0
                 }
             }
         }
@@ -2617,7 +2798,18 @@ PanelWindow {
         visible: win.scareOn
     }
 
-    Canvas {
+    // "static" del jumpscare: rumore calcolato da uno shader sulla GPU
+    ShaderEffect {
+        id: scareNoise
+        z: 100
+        anchors.fill: parent
+        visible: win.scareOn && win.scareStatic
+        property real seed: 0
+        property size cells: Qt.size(width / 12, height / 12)
+        fragmentShader: Qt.resolvedUrl("shaders/noise.frag.qsb")
+    }
+
+    GCanvas {
         id: scare
         z: 100
         anchors.fill: parent
@@ -2625,15 +2817,7 @@ PanelWindow {
         onPaint: {
             const c = getContext("2d");
             c.reset();
-            if (win.scareStatic) {   // schermo di "static"
-                for (let yy = 0; yy < height; yy += 12)
-                    for (let xx = 0; xx < width; xx += 12) {
-                        const g = Math.floor(Math.random() * 255);
-                        c.fillStyle = "rgb(" + g + "," + g + "," + g + ")";
-                        c.fillRect(xx, yy, 12, 12);
-                    }
-                return;
-            }
+            if (win.scareStatic) return;   // lo "static" lo fa lo shader qui sotto
             const p = win.scareP;
             const ox = width / 2 - 6 * p + win.scareSX, oy = height / 2 - 2.6 * p + win.scareSY;
             const R = (x, y, w, h) => c.fillRect(ox + x * p, oy + y * p, w * p, h * p);
@@ -2767,7 +2951,8 @@ PanelWindow {
     }
 
     // cursore finto che si porta via
-    Canvas {
+    GCanvas {
+        cached: true
         id: fakeCursor
         z: 12
         visible: claude.busy === "carry"
@@ -2902,7 +3087,7 @@ PanelWindow {
                     win.scareSX = (Math.random() - 0.5) * a;
                     win.scareSY = (Math.random() - 0.5) * a;
                 }
-                scare.requestPaint();
+                if (win.scareStatic) scareNoise.seed = Math.random() * 100; else scare.requestPaint();
             }
             if (claude.busy === "chase") { win.chaseStep(); return; }
             if (claude.busy === "carry") { win.carryStep(); return; }
