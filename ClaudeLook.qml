@@ -13,6 +13,14 @@ Item {
     property bool blink: false
     property bool falling: false
     property bool held: false
+    property bool squash: false     // appena atterrato: schiacciato
+    property bool stretch: false    // in salita (salto, lancio, presa): allungato
+    // schiaccia/allunga dai piedi, come le mascotte dei cartoni
+    transform: Scale {
+        origin.x: 24; origin.y: 28
+        xScale: look.squash ? 1.14 : look.stretch ? 0.88 : 1
+        yScale: look.squash ? 0.74 : look.stretch ? 1.12 : 1
+    }
 
     Rectangle { x: 4; y: 0; width: 40; height: 20; color: look.col }        // corpo
     Rectangle { x: 0; y: 8; width: 4; height: 8; color: look.col }          // braccia

@@ -12,14 +12,14 @@ PanelWindow {
     color: "transparent"
     exclusionMode: ExclusionMode.Ignore
     // dietro alle finestre; davanti a tutto solo quando il Claude fa qualcosa
-    readonly property bool onTop: claude.busy !== "" || win.battleInput || win.scareOn || win.fullInput
+    // (e anche mentre tieni in mano un Claude della folla, così lo vedi sopra alle finestre)
+    readonly property bool onTop: claude.busy !== "" || win.battleInput || win.scareOn || win.fullInput || win.dragIdx >= 0
     WlrLayershell.layer: onTop ? WlrLayer.Overlay : WlrLayer.Bottom
     WlrLayershell.namespace: "mini-claude"
-    // la tastiera serve solo quando ti chiede un numero
-    WlrLayershell.keyboardFocus: claude.busy === "ask" ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
+    // la tastiera serve solo quando ti chiede un numero o gli scrivi in chat
+    WlrLayershell.keyboardFocus: (claude.busy === "ask" || claude.busy === "chat") ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
 
-    // Solo il mini Claude riceve i clic, il resto passa attraverso
-    // Durante l'inseguimento invece cattura tutto lo schermo per sapere dov'è il cursore
+    // Durante l'inseguimento cattura tutto lo schermo per sapere dov'è il cursore
     readonly property bool fullInput: ["chase", "carry", "gone"].indexOf(claude.busy) >= 0
     property bool cursorHidden: false
     property real mx: -1
@@ -27,12 +27,39 @@ PanelWindow {
     property real chaseSpeed: 2.5
     property real chaseStartAt: 0
 
+    // Dove la superficie riceve il puntatore:
+    //  - dietro alle finestre (livello Bottom): tutto lo schermo. Le finestre stanno sopra e
+    //    ricevono i loro clic come sempre; a noi arriva solo il desktop scoperto, e così
+    //    sappiamo dov'è il cursore quando ci passa sopra (gli occhi del Claude lo seguono);
+    //  - davanti a tutto (Overlay): solo il Claude, le photocard e la folla, il resto passa sotto;
+    //  - inseguimento e battaglia: tutto lo schermo.
+    readonly property bool wideMask: !onTop || fullInput || battleInput
+    onWideMaskChanged: if (!wideMask && crowdCount > 0) { maskKey = ""; updateCrowdMask(Date.now()); }
     mask: Region {
-        x: (win.fullInput || win.battleInput) ? 0 : claude.x
-        y: (win.fullInput || win.battleInput) ? 0 : claude.y
-        width: (win.fullInput || win.battleInput) ? win.width : claude.width
-        height: (win.fullInput || win.battleInput) ? win.height : claude.height
-        regions: [win.cardReg, win.card2Reg].concat(win.crowdRegs)   // photocard + Claude spawnati ricevono i clic
+        x: win.wideMask ? 0 : claude.x
+        y: win.wideMask ? 0 : claude.y
+        width: win.wideMask ? win.width : claude.width
+        height: win.wideMask ? win.height : claude.height
+        regions: win.wideMask ? [] : [win.cardReg, win.card2Reg].concat(win.crowdRegs)   // photocard + Claude spawnati
+    }
+
+    // ---------- Dov'è il cursore (quando passa sulla nostra superficie) ----------
+    // Su Wayland un programma non può sapere dov'è il cursore sopra alle finestre degli altri:
+    // lo sappiamo solo quando passa sul desktop scoperto, sul Claude o sulle photocard.
+    // L'Item sta sopra a tutto ma non prende clic; l'HoverHandler non blocca gli altri.
+    property real hx: -1
+    property real hy: -1
+    property real hoverAt: 0            // ultimo movimento del cursore
+    property real hoverLost: 0          // quando è uscito dalla superficie
+    property bool crowdHover: false     // il cursore è sopra un Claude della folla
+    Item {
+        z: 1000
+        anchors.fill: parent
+        HoverHandler {
+            id: deskHover
+            onPointChanged: { win.hx = point.position.x; win.hy = point.position.y; win.hoverAt = Date.now(); }
+            onHoveredChanged: if (!hovered) { win.hoverLost = Date.now(); win.crowdHover = false; }
+        }
     }
 
     MouseArea {
@@ -212,7 +239,18 @@ PanelWindow {
         onPumpChanged: if (flex) muscles.requestPaint()
         onMoodChanged: sprite.requestPaint()
         onBodyColorChanged: sprite.requestPaint()
-        readonly property bool facing: angry || busy === "preboom" || busy === "sixseven" || busy === "ask" || busy === "meme"   // guarda verso di te
+        readonly property bool facing: angry || ["preboom", "sixseven", "ask", "meme", "chat", "term"].indexOf(busy) >= 0   // guarda verso di te
+        // occhi che seguono il cursore (vedi eyeTick): spostamento in "pixel" del Claude
+        property bool tracking: false
+        property bool watching: false      // cursore vicino: si ferma a guardarlo
+        property bool blush: false         // cursore sopra di lui: arrossisce
+        property real lookX: 0
+        property real lookY: 0
+        property real breath: 1            // respiro quando sta fermo
+        onTrackingChanged: sprite.requestPaint()
+        onBlushChanged: sprite.requestPaint()
+        onLookXChanged: if (tracking) sprite.requestPaint()
+        onLookYChanged: if (tracking) sprite.requestPaint()
 
         width: 12 * px
         height: 7 * px
@@ -220,7 +258,7 @@ PanelWindow {
         y: (free || busy === "chase" || busy === "carry" || busy === "sixseven") ? freeY : win.height - height - 2 - hop
 
         transform: [
-            Scale { origin.x: claude.width / 2; xScale: claude.facing ? 1 : claude.dir },
+            Scale { origin.x: claude.width / 2; origin.y: claude.height; xScale: claude.facing ? 1 : claude.dir; yScale: claude.breath },
             Translate { x: claude.shake }
         ]
 
@@ -259,7 +297,7 @@ PanelWindow {
                 for (const l of legs) c.fillRect(l[0] * p, 5 * p, p, l[1] * p);
 
                 c.fillStyle = "#141413";
-                if (claude.busy === "meme" && claude.mood !== "") {
+                if ((claude.busy === "meme" || claude.busy === "term") && claude.mood !== "") {
                     win.drawFace(c, p, claude.mood);
                 } else if (claude.angry) {
                     // ti guarda dritto negli occhi, sopracciglia aggrottate
@@ -278,11 +316,31 @@ PanelWindow {
                         c.fillRect((ex + 0.5) * p, 2 * p, p / 2, p / 2);
                     }
                     c.fillRect(5 * p, 3.3 * p, 2 * p, p);
-                } else if (claude.busy === "ask") {
+                } else if (claude.busy === "ask" || claude.busy === "chat") {
                     // ti guarda, curioso
                     c.fillRect(3 * p, 1 * p, p, 2 * p);
                     c.fillRect(8 * p, 1 * p, p, 2 * p);
                     c.fillRect(5.5 * p, 3.6 * p, p, p / 2);
+                } else if (claude.busy === "think") {
+                    // pensa: occhi in alto, boccuccia di lato
+                    c.fillRect(4.5 * p, 0.3 * p, p, 1.5 * p);
+                    c.fillRect(8.5 * p, 0.3 * p, p, 1.5 * p);
+                    c.fillRect(7 * p, 3.7 * p, 1.2 * p, p / 2);
+                } else if (claude.tracking && claude.busy === "") {
+                    // segue il cursore con gli occhi (lookX/lookY sono già nel verso dello schermo)
+                    const ex = claude.facing ? claude.lookX : claude.lookX * claude.dir, ey = claude.lookY;
+                    if (claude.blink) {
+                        c.fillRect((3 + ex) * p, (2 + ey) * p, p, p / 2);
+                        c.fillRect((8 + ex) * p, (2 + ey) * p, p, p / 2);
+                    } else {
+                        c.fillRect((3 + ex) * p, (1 + ey) * p, p, 2 * p);
+                        c.fillRect((8 + ex) * p, (1 + ey) * p, p, 2 * p);
+                    }
+                    if (claude.blush) {
+                        c.fillStyle = "#FF8FB1";
+                        c.fillRect(1.4 * p, 3.2 * p, 1.4 * p, 0.7 * p);
+                        c.fillRect(9.2 * p, 3.2 * p, 1.4 * p, 0.7 * p);
+                    }
                 } else if (claude.busy === "preboom") {
                     // ti guarda dritto, rassegnato
                     c.fillRect(3 * p, 1 * p, p, 2 * p);
@@ -442,15 +500,27 @@ PanelWindow {
             onFinished: { claude.busy = ""; claude.walking = true; }
         }
 
+        // respira quando sta fermo (lo scala dal basso, i piedi restano a terra)
+        SequentialAnimation {
+            running: claude.busy === "" && (!claude.walking || claude.watching) && claude.visible
+            loops: Animation.Infinite
+            NumberAnimation { target: claude; property: "breath"; to: 1.06; duration: 900; easing.type: Easing.InOutSine }
+            NumberAnimation { target: claude; property: "breath"; to: 1.0; duration: 900; easing.type: Easing.InOutSine }
+            onRunningChanged: if (!running) claude.breath = 1
+        }
+
         MouseArea {
             anchors.fill: parent
             enabled: !win.fullInput
+            acceptedButtons: Qt.LeftButton | Qt.RightButton
             cursorShape: Qt.PointingHandCursor
             onPressed: (m) => {
+                if (m.button === Qt.RightButton) { win.startChat(); return; }   // clic destro: chat
                 win.pressX = claude.x + m.x; win.pressY = claude.y + m.y;
                 if (claude.busy === "") { claude.walking = false; holdTimer.restart(); }
             }
-            onReleased: {
+            onReleased: (m) => {
+                if (m.button === Qt.RightButton) return;
                 if (claude.busy === "kame") win.kameRelease();
                 else if (holdTimer.running) { holdTimer.stop(); win.react(win.pressX, win.pressY); }
                 else if (claude.busy !== "") win.react(win.pressX, win.pressY);
@@ -553,8 +623,8 @@ PanelWindow {
         color: "#FAF9F5"
         border.color: "#141413"; border.width: 2
         radius: 8
-        width: Math.min(260, Math.max(bubbleText.implicitWidth, claude.busy === "ask" ? 150 : 0) + 20)
-        height: bubbleText.implicitHeight + (claude.busy === "ask" ? 34 : 0) + 14
+        width: Math.min(260, Math.max(bubbleText.implicitWidth, claude.busy === "chat" ? 240 : claude.busy === "ask" ? 150 : 0) + 20)
+        height: bubbleText.implicitHeight + ((claude.busy === "ask" || claude.busy === "chat") ? 34 : 0) + 14
         x: Math.max(4, Math.min(win.width - width - 4, claude.x + claude.width / 2 - width / 2))
         y: Math.max(4, claude.y - height - 14)
         Text {
@@ -583,6 +653,25 @@ PanelWindow {
                 horizontalAlignment: TextInput.AlignHCenter
                 onAccepted: win.answer(text)
                 Keys.onEscapePressed: win.answer(null)
+            }
+        }
+        Rectangle {   // casella della chat (clic destro)
+            visible: claude.busy === "chat"
+            anchors.horizontalCenter: parent.horizontalCenter
+            anchors.bottom: parent.bottom; anchors.bottomMargin: 8
+            width: parent.width - 20; height: 26
+            radius: 5
+            color: "#FFFFFF"; border.color: "#D97757"; border.width: 2
+            TextInput {
+                id: chatInput
+                anchors.fill: parent; anchors.margins: 5
+                font.pixelSize: 13
+                color: "#141413"
+                maximumLength: 300
+                clip: true
+                onAccepted: win.sendChat(text)
+                onTextChanged: chatTimeout.restart()
+                Keys.onEscapePressed: win.sendChat(null)
             }
         }
         Rectangle {   // codina
@@ -716,6 +805,232 @@ PanelWindow {
         claude.walking = true;
         say(v === null || v === "" ? "Va bene, tienitelo per te." : "\"" + v + "\" non è un numero. Bocciato.", 3000);
         memeDone();
+    }
+
+    // ---------- Chat (clic destro): risponde un Claude vero, tramite Claude Code ----------
+    // Usa il comando `claude` già installato e loggato (niente chiavi API): modello Haiku,
+    // nessuno strumento, nessun server MCP, sessione non salvata. Ci mette qualche secondo.
+    readonly property string chatSystem: "Sei il mini Claude: una piccola mascotte arancione in pixel art che vive sul "
+        + "desktop Linux dell'utente e passeggia sul fondo dello schermo. L'utente ti ha cliccato col tasto destro "
+        + "e ti ha scritto un messaggio. Rispondi in italiano, con tono informale, simpatico e un po' meme "
+        + "(va bene dire 'bro'). Massimo due frasi brevi, meno di 35 parole in tutto: la risposta va in un fumetto "
+        + "piccolo. Solo testo semplice: niente markdown, niente elenchi, niente blocchi di codice."
+    function stopForAction() {
+        hopAnim.stop(); claude.hop = 0;
+        claude.walking = false; claude.watching = false;
+        claude.frame = 0;
+        resume.stop();
+    }
+    function startChat() {
+        if (claude.busy !== "" || win.fullInput || win.battleInput) return;
+        stopForAction();
+        claude.busy = "chat";
+        chatInput.text = "";
+        say("Chiedimi qualcosa:", 120000);
+        chatTimeout.restart();
+        Qt.callLater(() => chatInput.forceActiveFocus());
+    }
+    Timer { id: chatTimeout; interval: 30000; onTriggered: win.sendChat(null) }
+    function sendChat(t) {
+        if (claude.busy !== "chat") return;
+        chatTimeout.stop();
+        chatInput.focus = false;
+        const q = t === null ? "" : t.trim();
+        if (q === "") { claude.busy = ""; claude.walking = true; say("Ok, sarà per un'altra volta.", 2000); return; }
+        askClaude(q);
+    }
+    function askClaude(q) {
+        if (claude.busy !== "" && claude.busy !== "chat") return;
+        stopForAction();
+        claude.busy = "think";
+        thinkDots.n = 0;
+        say("·", 120000);
+        thinkDots.restart();
+        chatProc.command = ["claude", "-p", "--model", "haiku", "--tools", "", "--strict-mcp-config",
+                            "--no-session-persistence", "--setting-sources", "", "--disable-slash-commands",
+                            "--system-prompt", chatSystem, "--", q];
+        chatProc.running = true;
+        chatKill.restart();
+    }
+    Timer {   // puntini mentre pensa
+        id: thinkDots; interval: 350; repeat: true
+        property int n: 0
+        onTriggered: { n = (n + 1) % 3; bubble.msg = ["·", "· ·", "· · ·"][n]; }
+    }
+    Timer { id: chatKill; interval: 60000; onTriggered: { chatProc.running = false; win.chatAnswer("", "Ci sto mettendo troppo. Lascia stare, bro.") } }
+    Process {
+        id: chatProc
+        workingDirectory: win.spriteDir
+        stdout: StdioCollector { onStreamFinished: win.chatAnswer(this.text) }
+        onExited: (code) => { if (code !== 0) win.chatAnswer("") }
+    }
+    function chatAnswer(text, fallback) {
+        if (claude.busy !== "think") return;
+        chatKill.stop(); thinkDots.stop();
+        let a = (text || "").replace(/[*_`#>]/g, "").replace(/\s+/g, " ").trim();
+        if (a.length > 240) a = a.slice(0, 237) + "...";
+        if (a === "") a = fallback || "Il mio cervello grande non risponde. Riprova tra poco.";
+        const ms = Math.max(4000, Math.min(14000, 2500 + a.length * 55));
+        claude.busy = "talk";
+        say(a, ms);
+        chatEnd.interval = ms;
+        chatEnd.restart();
+    }
+    Timer { id: chatEnd; onTriggered: if (claude.busy === "talk") { claude.busy = ""; claude.walking = true; } }
+
+    // ---------- Reazioni al terminale ----------
+    // L'hook di fish (extras/mini-claude.fish) chiama `term` dopo un comando fallito o dopo
+    // un comando lungo finito bene. Non commenta ogni comando: al massimo uno ogni 15 s,
+    // più gli errori di fila (3, 6, 10).
+    property int failStreak: 0
+    property real termLast: 0
+    function fmtDur(ms) {
+        const s = Math.round(ms / 1000);
+        return s < 60 ? s + " s" : Math.floor(s / 60) + " min" + (s % 60 ? " " + (s % 60) + " s" : "");
+    }
+    function termEvent(code, ms, cmd) {
+        const now = Date.now();
+        const name = String(cmd || "").trim().split(/\s+/)[0] || "quel comando";
+        if (code !== 0) failStreak++; else failStreak = 0;
+        const streak = failStreak;
+        const milestone = streak === 3 || streak === 6 || streak === 10;
+        if (claude.busy !== "" || win.fullInput || win.battleInput || win.scareOn || win.demoOn || !claude.visible) return;
+        if (!milestone && now - termLast < 15000) return;
+        termLast = now;
+        let line;
+        if (code === 0) {
+            line = pick(["\"" + name + "\" finito in " + fmtDur(ms) + ". Lesgo 🎉",
+                         "Fatto! " + fmtDur(ms) + " di attesa, ma ce l'abbiamo fatta.",
+                         fmtDur(ms) + " dopo: finito. GG."]);
+        } else if (streak === 10) line = "10 errori di fila. Clic destro su di me e chiedi aiuto, bro.";
+        else if (streak === 6) line = "Sei errori di fila. Ormai è una relazione tossica col terminale.";
+        else if (streak === 3) line = pick(["Tre errori di fila... pausa caffè?", "Bro, respira. Rileggi l'errore con calma."]);
+        else if (code === 127) line = pick(["Comando non trovato: \"" + name + "\". Typo?", "\"" + name + "\" non esiste, bro."]);
+        else if (code === 126) line = "Permesso negato. Ti manca un chmod +x?";
+        else line = pick(["\"" + name + "\" è uscito con " + code + ". Capita.",
+                          "Errore " + code + ". Non è colpa tua. Forse.",
+                          "Exit " + code + "... skill issue? Scherzo.",
+                          "\"" + name + "\" ha detto di no."]);
+        stopForAction();
+        claude.busy = "term";
+        claude.mood = code === 0 ? "happy" : "sad";
+        say(line, 3500);
+        if (code === 0) {
+            hopAnim.restart();
+            spawn(26, claude.x + claude.width / 2, claude.y, ["#FFD23F", "#FF6FB5", "#4FC3F7", "#81C784", "#FFFFFF"], "confetti");
+        }
+        termEnd.restart();
+    }
+    Timer { id: termEnd; interval: 3600; onTriggered: if (claude.busy === "term") { claude.busy = ""; claude.mood = ""; claude.walking = true; } }
+
+    // ---------- Occhi della folla ----------
+    // I Claude della folla sono immagini già pronte: gli occhi non si possono ridisegnare.
+    // Ai più vicini al cursore (massimo 48) si appoggia sopra un paio di occhi veri, presi
+    // da un pool e riusati: per gli altri non costa niente. Seguono il Claude da soli perché
+    // diventano figli del suo Item (che cammina col suo XAnimator).
+    property var eyePool: []
+    property var eyeUsers: []
+    Item { id: eyeHolder; visible: false }
+    Component {
+        id: crowdEyesComp
+        Item {
+            id: ce
+            width: 48; height: 28
+            visible: false
+            property string skin: ""
+            property color col: "#D97757"
+            property real ex: 0          // direzione dello sguardo sullo schermo, -1..1
+            property real ey: 0
+            property bool flip: false    // il Claude cammina verso sinistra (immagine specchiata)
+            function fx(x, w) { return flip ? 48 - x - w : x; }
+            Repeater {                   // Claude normale: orbita del colore del corpo + occhio spostato
+                model: ce.skin === "" ? [16, 32] : []
+                Item {
+                    required property int modelData
+                    Rectangle { x: ce.fx(modelData - 2, 8); y: 2; width: 8; height: 12; color: ce.col }
+                    Rectangle { x: ce.fx(modelData, 4) + 2 * ce.ex; y: 4 + 2 * ce.ey; width: 4; height: 8; color: "#141413" }
+                }
+            }
+            Repeater {                   // Keeho: iride azzurra, si sposta la pupilla
+                model: ce.skin === "keeho" ? [[16, 8, 4], [32, 7, 5]] : []
+                Item {
+                    required property var modelData
+                    Rectangle { x: ce.fx(modelData[0], 4); y: modelData[1]; width: 4; height: modelData[2]; color: "#6FB3EE" }
+                    Rectangle { x: ce.fx(modelData[0], 4) + 1 + ce.ex; y: modelData[1] + modelData[2] / 2 - 1 + ce.ey; width: 2; height: 2; color: "#141413" }
+                }
+            }
+            Repeater {                   // 312: occhioni neri, si sposta il riflesso
+                model: ce.skin === "312" ? [14, 29] : []
+                Item {
+                    required property int modelData
+                    Rectangle { x: ce.fx(modelData, 7); y: 3; width: 7; height: 10; radius: 3.5; color: "#141413" }
+                    Rectangle { x: ce.fx(modelData, 7) + 2 + 1.5 * ce.ex; y: 6 + 2 * ce.ey; width: 3; height: 3; radius: 1.5; color: "#FFFFFF" }
+                }
+            }
+        }
+    }
+    function crowdEyes(on, now) {
+        const R2 = 320 * 320, MAX = 48, cr = crowd, hx = win.hx, hy = win.hy;
+        let cand = [];
+        if (on) {
+            for (let i = 0; i < cr.length; i++) {
+                const c = cr[i];
+                if (c.st !== "walk" || c.sq || !c.it) continue;
+                const dx = hx - (curX(c, now) + 24), dy = hy - (c.y + 8), d2 = dx * dx + dy * dy;
+                if (d2 < R2) cand.push([d2, c, dx, dy]);
+            }
+            if (cand.length > MAX) { cand.sort((a, b) => a[0] - b[0]); cand = cand.slice(0, MAX); }
+        }
+        if (cand.length === 0 && eyeUsers.length === 0) return;
+        const keep = new Set(cand.map(e => e[1]));
+        for (const c of eyeUsers) {
+            if (keep.has(c) || !c.eyes) continue;
+            c.eyes.visible = false; c.eyes.parent = eyeHolder; eyePool.push(c.eyes); c.eyes = null;
+        }
+        const q = v => Math.round(Math.max(-1, Math.min(1, v)) * 2) / 2;
+        for (const [d2, c, dx, dy] of cand) {
+            let e = c.eyes;
+            if (!e) {
+                e = eyePool.pop() || crowdEyesComp.createObject(eyeHolder);
+                c.eyes = e; e.parent = c.it; e.skin = c.skin; e.col = c.col;
+            }
+            const k = 1 / Math.max(Math.sqrt(d2), 40);
+            e.ex = q(dx * k); e.ey = q(dy * k);
+            e.flip = c.dir < 0;
+            e.visible = !c.blinkOn;
+        }
+        eyeUsers = cand.map(e => e[1]);
+    }
+
+    // ---------- Occhi che seguono il cursore ----------
+    // 20 volte al secondo, solo mentre il cursore è sopra alla nostra superficie (o appena uscito).
+    // Lontano: lo segue con gli occhi mentre cammina. Vicino: si ferma, si gira e lo guarda
+    // (finché il cursore si muove). Sopra di lui: arrossisce.
+    Timer {
+        interval: 50; repeat: true
+        running: deskHover.hovered || claude.tracking || win.eyeUsers.length > 0
+        onTriggered: win.eyeTick()
+    }
+    function eyeTick() {
+        const now = Date.now(), on = deskHover.hovered;
+        if (on && win.crowdCount > 0 && win.dragIdx < 0) win.crowdHover = win.crowdAt(win.hx, win.hy) >= 0;
+        crowdEyes(on || now - win.hoverLost < 900, now);
+        const free = claude.busy === "" && claude.visible && !win.fullInput;
+        if (!free || (!on && now - win.hoverLost > 900)) {
+            claude.tracking = false; claude.watching = false; claude.blush = false;
+            return;
+        }
+        const cx = claude.x + claude.width / 2, cy = claude.y + 2 * claude.px;
+        const dx = win.hx - cx, dy = win.hy - cy, d = Math.hypot(dx, dy);
+        const k = 1 / Math.max(d, 50), q = v => Math.round(v * 4) / 4;
+        claude.lookX = q(Math.max(-1, Math.min(1, dx * k)));
+        claude.lookY = q(Math.max(-0.75, Math.min(0.5, dy * k * 0.75)));
+        claude.tracking = true;
+        const near = on && d < 200 && now - win.hoverAt < 4000;     // cursore vicino e in movimento
+        if (near && Math.abs(dx) > 12) claude.dir = dx > 0 ? 1 : -1;
+        claude.watching = near;
+        claude.blush = on && win.hx >= claude.x - 6 && win.hx <= claude.x + claude.width + 6
+                          && win.hy >= claude.y - 6 && win.hy <= claude.y + claude.height + 6;
     }
 
     // ================= NUMERI MEME =================
@@ -1570,6 +1885,8 @@ PanelWindow {
     function resetAll() {
         scareSeq.stop(); sixSeq.stop(); boomDelay.stop(); respawn.stop(); flowerPop.stop();
         angryEnd.stop(); askTimeout.stop(); giveBack.stop();
+        chatTimeout.stop(); thinkDots.stop(); chatKill.stop(); chatEnd.stop(); termEnd.stop();
+        chatProc.running = false; chatInput.focus = false;
         dropIn.stop(); fallAnim.stop(); hopAnim.stop();
         flower.visible = false;
         win.scareOn = false; win.cursorHidden = false; scareDim.opacity = 0;
@@ -1625,6 +1942,8 @@ PanelWindow {
         function number(n: string): void { win.forceNumber(n); }
         function demo(): void { win.startDemo(); }
         function stop(): void { win.demoOn = false; win.resetAll(); claude.walking = true; }
+        function chat(msg: string): void { win.askClaude(msg); }               // come scrivergli col clic destro
+        function term(code: int, ms: int, cmd: string): void { win.termEvent(code, ms, cmd); }   // hook di fish
         function kame(): void { win.startKame(); kameAuto.restart(); }
         function idol(): void { win.resetAll(); win.doIdol(); }
         function poke(): void { win.forceNumber("poke"); }
@@ -1969,8 +2288,8 @@ PanelWindow {
         if (it) it.stopAt(c.x, c.y);
     }
     // Texture 3x3 per look (vedi bakeNext). Con fillMode Pad l'Image mostra una sola cella:
-    //   riga in alto    = camminata        (sinistra: gambe giù, destra: gambe su)
-    //   riga in mezzo   = camminata, occhi chiusi
+    //   riga in alto    = camminata        (sinistra: gambe giù, destra: gambe su; centro: schiacciato)
+    //   riga in mezzo   = camminata, occhi chiusi                    (centro: allungato)
     //   riga in basso   = in mano (sinistra/destra) e caduta (centro)
     // Posa, ciglia e gambe = solo allineamenti: la texture (source) non cambia mai.
     function setLook(c) {
@@ -1980,8 +2299,14 @@ PanelWindow {
         c.needLook = !u;
         if (u && it.src !== u) it.src = u;
         let va, ha;
-        if (c.st === "fall") { va = 0x40; ha = 0x4; }                       // basso, centro
-        else if (c.st === "drag") { va = 0x40; ha = c.lf ? 0x2 : 0x1; }
+        if (c.st === "fall") { va = c.up ? 0x80 : 0x40; ha = 0x4; }        // in salita: allungato; giù: caduta
+        else if (c.st === "drag") {
+            const age = Date.now() - c.pick;                                // presa: schiacciato, allungato, in mano
+            if (age < 70) { va = 0x20; ha = 0x4; }
+            else if (age < 170) { va = 0x80; ha = 0x4; }
+            else { va = 0x40; ha = c.lf ? 0x2 : 0x1; }
+        }
+        else if (c.sq) { va = 0x20; ha = 0x4; }                             // appena atterrato: schiacciato
         else { va = c.blinkOn ? 0x80 : 0x20; ha = (!c.paused && c.lf) ? 0x2 : 0x1; }
         const im = c.img;
         if (im) {
@@ -1991,7 +2316,7 @@ PanelWindow {
         if (it.dir !== c.dir) it.dir = c.dir;
     }
     function startSeg(c, now) {
-        c.t0 = now; c.paused = false;
+        c.t0 = now; c.paused = false; c.sq = false;
         const v = c.speed * 0.06;
         const room = Math.max(0, c.dir > 0 ? c.hi - c.x : c.x - c.lo);
         let t = room / v, ev = "edge";
@@ -2004,14 +2329,23 @@ PanelWindow {
         setLook(c);
     }
     function land(c, y, p, now) {
-        c.st = "walk"; c.y = y - cH; c.vx = 0; c.vy = 0;
+        c.st = "walk"; c.y = y - cH; c.vx = 0; c.vy = 0; c.up = false;
         c.ground = !p;
         c.lo = p ? Math.max(0, p.x1 - cW / 2) : 0;
         c.hi = p ? Math.min(win.width - cW, p.x2 - cW / 2) : win.width - cW;
         c.x = Math.max(c.lo, Math.min(c.hi, c.x));
         const it = cItem(c);
-        if (it) it.stopAt(c.x, c.y);
-        startSeg(c, now);
+        if (it) {
+            it.stopAt(c.x, c.y);
+            if (c.ang || c.spin) {                          // era stato preso in mano o lanciato: dritto
+                c.ang = 0; c.av = 0; c.spin = 0;
+                it.rotation = 0; it.transformOrigin = Item.Top;
+                if (c.img) c.img.smooth = false;
+            }
+        }
+        // un attimo schiacciato dall'atterraggio, poi riparte (walkEvent: fine della "pausa")
+        c.sq = true; c.paused = true; c.t0 = now; c.dur = 0; c.tEv = now + 110;
+        setLook(c);
     }
     function toFall(c, vx, vy, now) {
         settle(c, now || Date.now());
@@ -2079,7 +2413,10 @@ PanelWindow {
         if (!c) return;
         settle(c, Date.now());
         dragIdx = i;
-        c.st = "drag"; c.vx = 0; c.vy = 0; c.px = c.x; c.py = c.y; c.paused = false;
+        c.st = "drag"; c.vx = 0; c.vy = 0; c.px = c.x; c.py = c.y; c.paused = false; c.sq = false;
+        c.pick = Date.now(); c.ang = c.ang || 0; c.av = 0; c.spin = 0;
+        const it = cItem(c);
+        if (it) { it.transformOrigin = Item.Top; if (c.img) c.img.smooth = true; }   // lo tieni per la testa
         setLook(c);
     }
     function dragClaude(i, x, y) {
@@ -2097,6 +2434,12 @@ PanelWindow {
         c.st = "fall";
         c.vx = Math.max(-14, Math.min(14, c.vx));
         c.vy = Math.max(-16, Math.min(14, c.vy));
+        c.up = undefined;                                   // crowdTick sceglie la posa (su o giù)
+        if (Math.abs(c.vx) + Math.abs(c.vy) > 14) {         // lanciato forte: vola girando su se stesso
+            c.spin = Math.max(-24, Math.min(24, c.vx * 1.6)) || 12;
+            const it = cItem(c);
+            if (it) it.transformOrigin = Item.Center;
+        }
         setLook(c);
         if (Math.abs(c.vx) + Math.abs(c.vy) > 10) spawn(8, c.x + 24, c.y + 14, ["#FFFFFF", "#FFE7A8"], "confetti");
     }
@@ -2181,9 +2524,9 @@ PanelWindow {
     // stessa draw call. (Provati e scartati: AnimatedSprite e uno ShaderEffect per Claude,
     // che la GPU non raggruppa: con 3000 Claude il rendering andava al 99-130%.)
     readonly property int lookPadX: 4
-    readonly property int lookPadTop: 18
+    readonly property int lookPadTop: 22     // spazio sopra per cappucci, antenne e la posa allungata
     readonly property int lookW: 56
-    readonly property int lookH: 48
+    readonly property int lookH: 52
     readonly property real lookDpr: Math.max(1, win.devicePixelRatio || 1)   // pixel della texture per pixel logico
     readonly property string spriteDir: Quickshell.env("XDG_RUNTIME_DIR") || "/tmp"
     property var sprites: ({})          // look -> url della texture 3x3
@@ -2225,16 +2568,17 @@ PanelWindow {
         width: 3 * win.lookW; height: 3 * win.lookH
         Repeater {
             id: stampGrid
-            //        [colonna, riga, fotogramma, ciglia, caduta, in mano]
-            model: [[0, 0, 0, 0, 0, 0], [2, 0, 1, 0, 0, 0],
-                    [0, 1, 0, 1, 0, 0], [2, 1, 1, 1, 0, 0],
-                    [0, 2, 0, 0, 1, 1], [1, 2, 0, 0, 1, 0], [2, 2, 1, 0, 1, 1]]
+            //        [colonna, riga, fotogramma, ciglia, caduta, in mano, schiacciato, allungato]
+            model: [[0, 0, 0, 0, 0, 0, 0, 0], [1, 0, 0, 1, 0, 0, 1, 0], [2, 0, 1, 0, 0, 0, 0, 0],
+                    [0, 1, 0, 1, 0, 0, 0, 0], [1, 1, 0, 0, 1, 0, 0, 1], [2, 1, 1, 1, 0, 0, 0, 0],
+                    [0, 2, 0, 0, 1, 1, 0, 0], [1, 2, 0, 0, 1, 0, 0, 0], [2, 2, 1, 0, 1, 1, 0, 0]]
             ClaudeLook {
                 required property var modelData
                 x: modelData[0] * win.lookW + win.lookPadX
                 y: modelData[1] * win.lookH + win.lookPadTop
                 frame: modelData[2]; blink: modelData[3] === 1
                 falling: modelData[4] === 1; held: modelData[5] === 1
+                squash: modelData[6] === 1; stretch: modelData[7] === 1
             }
         }
     }
@@ -2342,6 +2686,7 @@ PanelWindow {
         spawnClaude({ x: cx - 24, y: card.y - 30, vx: side * rnd(1.5, 3.5), vy: -rnd(7, 10), skin: "keeho" });
     }
     function clearCrowd() {
+        crowdEyes(false, 0);
         const now = Date.now();
         for (const c of crowd) if (particles.length < 600) poof(curX(c, now) + 24, c.y + 14);
         crowd = [];
@@ -2446,6 +2791,17 @@ PanelWindow {
             } else if (c.st === "fall") {
                 const cx = c.x + cW / 2, prevFoot = c.y + cH;
                 c.vy = Math.min(c.vy + 0.45, 14);
+                const up = c.vy < -1;
+                if (up !== c.up) { c.up = up; setLook(c); }      // salita: allungato
+                if (c.ang || c.spin) {                           // dopo il drag: gira o torna dritto
+                    if (c.spin) c.ang += c.spin;
+                    else {
+                        c.av = (c.av - c.ang * 0.12) * 0.85; c.ang += c.av;
+                        if (Math.abs(c.ang) < 0.3 && Math.abs(c.av) < 0.3) c.ang = 0;
+                    }
+                    const it = cItem(c);
+                    if (it) it.rotation = c.ang;
+                }
                 c.y += c.vy; c.x += c.vx;
                 if (c.x < 0) { c.x = 0; c.vx = Math.abs(c.vx); }
                 if (c.x > W - cW) { c.x = W - cW; c.vx = -Math.abs(c.vx); }
@@ -2458,7 +2814,14 @@ PanelWindow {
                 }
                 if (!landed) { const it = cItem(c); if (it) { it.x = c.x; it.y = c.y; } }
             } else if (c.st === "drag") {
-                if ((lt0 & 3) === 0 && c.img) { c.lf ^= 1; c.ha = c.lf ? 2 : 1; c.img.horizontalAlignment = c.ha; }   // scalcia
+                if (now - c.pick < 250) setLook(c);                // presa: schiacciato -> allungato -> in mano
+                else if ((lt0 & 3) === 0 && c.img) { c.lf ^= 1; c.ha = c.lf ? 2 : 1; c.img.horizontalAlignment = c.ha; }   // scalcia
+                // dondola come un pendolo: lo tieni per la testa e il corpo resta indietro
+                const target = Math.max(-40, Math.min(40, c.vx * 2.2));
+                c.av = (c.av + (target - c.ang) * 0.12) * 0.85;
+                c.ang += c.av;
+                const dit = cItem(c);
+                if (dit) dit.rotation = c.ang;
                 // velocità stimata dal movimento del mouse, per il lancio
                 c.vx = 0.6 * c.vx + 0.4 * (c.x - c.px);
                 c.vy = 0.6 * c.vy + 0.4 * (c.y - c.py);
@@ -2473,7 +2836,7 @@ PanelWindow {
             const c = cr[i];
             if (c.st === "walk" && !c.paused && c.img) { c.lf ^= 1; c.ha = c.lf ? 2 : 1; c.img.horizontalAlignment = c.ha; }
         }
-        if (rt === 0) updateCrowdMask(now);
+        if (rt === 0 && !win.wideMask) updateCrowdMask(now);   // dietro alle finestre la maschera è tutto lo schermo
     }
 
     Item {
@@ -2703,7 +3066,8 @@ PanelWindow {
             anchors.fill: parent
             z: 1
             enabled: win.crowdCount > 0 && !win.fullInput && !win.battleInput
-            cursorShape: win.dragIdx >= 0 ? Qt.ClosedHandCursor : Qt.PointingHandCursor
+            // la MouseArea copre tutto lo schermo: la manina solo sopra a un Claude (crowdHover, da eyeTick)
+            cursorShape: win.dragIdx >= 0 ? Qt.ClosedHandCursor : win.crowdHover ? Qt.PointingHandCursor : Qt.ArrowCursor
             property int hit: -1
             property real sx: 0
             property real sy: 0
@@ -3091,7 +3455,7 @@ PanelWindow {
             }
             if (claude.busy === "chase") { win.chaseStep(); return; }
             if (claude.busy === "carry") { win.carryStep(); return; }
-            if (!claude.walking || claude.busy !== "") return;
+            if (!claude.walking || claude.busy !== "" || claude.watching) return;
             claude.x += claude.dir * claude.speed;
             if (claude.x > win.width - claude.width) { claude.x = win.width - claude.width; claude.dir = -1; }
             if (claude.x < 0) { claude.x = 0; claude.dir = 1; }
@@ -3099,7 +3463,7 @@ PanelWindow {
     }
 
     Timer {   // passi
-        interval: 100; running: (claude.walking && claude.busy === "") || ["chase", "carry", "sixseven"].indexOf(claude.busy) >= 0; repeat: true
+        interval: 100; running: (claude.walking && claude.busy === "" && !claude.watching) || ["chase", "carry", "sixseven"].indexOf(claude.busy) >= 0; repeat: true
         onTriggered: claude.frame = 1 - claude.frame
     }
 
@@ -3118,7 +3482,7 @@ PanelWindow {
         interval: 4000; running: true; repeat: true
         onTriggered: {
             interval = 2500 + Math.random() * 4000;
-            if (claude.busy !== "" || !claude.walking) return;
+            if (claude.busy !== "" || !claude.walking || claude.watching) return;
             const r = Math.random();
             if (r < 0.25) {
                 claude.walking = false;
