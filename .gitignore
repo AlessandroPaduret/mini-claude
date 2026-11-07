@@ -1,2 +1,6 @@
 # backup automatici fatti durante le modifiche
 shell.qml.bak*
+
+# foto personali delle photocard: restano solo in locale (vedi photos/README.md)
+photos/*
+!photos/README.md

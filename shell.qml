@@ -2664,12 +2664,14 @@ PanelWindow {
     }
 
     // ---------- Photocard di Keeho ----------
-    property Region cardReg: Region { x: card.x; y: card.y; width: card.width; height: card.height }
+    // Le foto delle photocard sono personali e non stanno nel repo: si mettono in photos/
+    // (vedi photos/README.md). Se una foto manca, la sua photocard non compare.
+    property Region cardReg: Region { x: card.x; y: card.y; width: card.visible ? card.width : 0; height: card.visible ? card.height : 0 }
 
     // ---------- Spilla tonda di 312 (삼한이) ----------
     property Region card2Reg: Region {
         shape: RegionShape.Ellipse
-        x: card2.x; y: card2.y; width: card2.width; height: card2.height
+        x: card2.x; y: card2.y; width: card2.visible ? card2.width : 0; height: card2.visible ? card2.height : 0
     }
     function spawnSam() {
         const cx = card2.x + card2.width / 2, cy = card2.y + 10;
@@ -2761,8 +2763,8 @@ PanelWindow {
             const tp = w.layout.tile_pos_in_workspace_view;
             if (w.is_floating && tp) out.push({ x1: tp[0], x2: tp[0] + w.layout.tile_size[0], y: tp[1] });
         }
-        out.push({ x1: card.x + 4, x2: card.x + card.width - 4, y: card.y });
-        out.push({ x1: card2.x + card2.width * 0.3, x2: card2.x + card2.width * 0.7, y: card2.y + 4 });
+        if (card.visible) out.push({ x1: card.x + 4, x2: card.x + card.width - 4, y: card.y });
+        if (card2.visible) out.push({ x1: card2.x + card2.width * 0.3, x2: card2.x + card2.width * 0.7, y: card2.y + 4 });
         plats = out.map(p => ({ x1: Math.max(0, p.x1), x2: Math.min(W, p.x2), y: p.y })).filter(p => p.x2 - p.x1 > 30 && p.y > 0 && p.y < win.height - 40);
         recheckPlats();
     }
@@ -2842,6 +2844,7 @@ PanelWindow {
     Item {
         id: card
         z: 8
+        visible: cardImg.status === Image.Ready
         width: 230; height: 230
         x: 16
         y: win.height - height - 16
@@ -2923,8 +2926,9 @@ PanelWindow {
             }
         }
         Image {
+            id: cardImg
             x: 18; y: 18; width: parent.width - 36; height: parent.height - 36
-            source: Qt.resolvedUrl("keeho.png")
+            source: Qt.resolvedUrl("photos/keeho.png")
             sourceSize.width: 400; sourceSize.height: 400
             fillMode: Image.PreserveAspectCrop
             smooth: true; mipmap: true
@@ -2961,6 +2965,7 @@ PanelWindow {
     Item {
         id: card2
         z: 8
+        visible: card2Img.status === Image.Ready
         width: 180; height: 180
         x: 262
         y: win.height - height - 16
@@ -3024,8 +3029,9 @@ PanelWindow {
             }
         }
         Image {
+            id: card2Img
             x: 16; y: 16; width: parent.width - 32; height: parent.height - 32
-            source: Qt.resolvedUrl("sam.png")
+            source: Qt.resolvedUrl("photos/sam.png")
             sourceSize.width: 360; sourceSize.height: 360
             smooth: true; mipmap: true
         }

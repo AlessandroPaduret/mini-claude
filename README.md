@@ -56,9 +56,10 @@ Oppure a mano: `qs -p ~/.config/mini-claude/shell.qml`.
 ### Le photocard
 | Widget | Forma | Clic | Claude che esce |
 |---|---|---|---|
-| Keeho (`keeho.png`) | quadrata, 230 px | spawna un Claude-Keeho | cappuccio a righe, frangia, occhi azzurri, collanina |
-| 312 / 삼한이 (`sam.png`) | tonda, 180 px | spawna un Claude-312 | verde, antenne, ciuffo di foglie, coniglietto, occhioni |
+| Keeho (`photos/keeho.png`) | quadrata, 230 px | spawna un Claude-Keeho | cappuccio a righe, frangia, occhi azzurri, collanina |
+| 312 / 삼한이 (`photos/sam.png`) | tonda, 180 px | spawna un Claude-312 | verde, antenne, ciuffo di foglie, coniglietto, occhioni |
 
+- Le foto si mettono in `photos/` (vedi `photos/README.md`); se una manca, quella photocard non compare.
 - **Tenere premuto e trascinare** per spostarle (la posizione non viene salvata: al riavvio tornano in basso a sinistra).
 - Cliccando un Claude travestito fa un saltino con i cuoricini (restano travestiti, non fanno le azioni del Claude principale).
 
@@ -104,7 +105,7 @@ Tutto sta in `shell.qml`, un unico file QML eseguito da Quickshell.
 | `GCanvas.qml` | sostituto del `Canvas` che disegna con la GPU |
 | `ClaudeLook.qml` | aspetto dei Claude della folla (stampo per le texture delle pose) |
 | `shaders/*.frag`, `*.qsb` | shader del portale e dello static (sorgente e compilato) |
-| `keeho.png`, `sam.png` | immagini delle photocard (ritagliate da `~/Scaricati/keeho.webp` e `~/Scaricati/312.jpg`) |
+| `photos/` | le foto delle photocard: non sono nel repo, le metti tu (vedi `photos/README.md`) |
 | `scream.wav` | suono del jumpscare (sintetizzato) |
 | `bin/mini-claude` | accende/spegne (copia di `~/.local/bin/mini-claude`) |
 | `bin/mini-claude-call` | chiama una funzione IPC, riavviando se serve (copia di `~/.local/bin/mini-claude-call`) |
@@ -131,4 +132,4 @@ Tutto sta in `shell.qml`, un unico file QML eseguito da Quickshell.
 - I clic sul desktop scoperto (lo sfondo) arrivano al mini Claude e non allo sfondo.
 - Ogni messaggio in chat è una richiesta a Claude: usa il tuo account.
 - `noctalia-qs` è compilato per Qt 6.11 mentre il sistema ha Qt 6.12: Quickshell avvisa che potrebbe crashare.
-- `keeho.png` è una foto di una persona reale: va bene per uso personale, non pubblicarla.
+- Le foto delle photocard non sono incluse: senza file in `photos/` le photocard non compaiono.
