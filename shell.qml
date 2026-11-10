@@ -5,6 +5,7 @@ import QtQuick
 import Quickshell
 import Quickshell.Wayland
 import Quickshell.Io
+import QtQuick.Effects
 
 PanelWindow {
     id: win
@@ -31,7 +32,7 @@ PanelWindow {
     //  - dietro alle finestre (livello Bottom): tutto lo schermo. Le finestre stanno sopra e
     //    ricevono i loro clic come sempre; a noi arriva solo il desktop scoperto, e così
     //    sappiamo dov'è il cursore quando ci passa sopra (gli occhi del Claude lo seguono);
-    //  - davanti a tutto (Overlay): solo il Claude, le photocard e la folla, il resto passa sotto;
+    //  - davanti a tutto (Overlay): solo il Claude, il dock e la folla, il resto passa sotto;
     //  - inseguimento e battaglia: tutto lo schermo.
     readonly property bool wideMask: !onTop || fullInput || battleInput
     onWideMaskChanged: if (!wideMask && crowdCount > 0) { maskKey = ""; updateCrowdMask(Date.now()); }
@@ -40,12 +41,12 @@ PanelWindow {
         y: win.wideMask ? 0 : claude.y
         width: win.wideMask ? win.width : claude.width
         height: win.wideMask ? win.height : claude.height
-        regions: win.wideMask ? [] : [win.cardReg, win.card2Reg].concat(win.crowdRegs)   // photocard + Claude spawnati
+        regions: win.wideMask ? [] : [win.dockReg].concat(win.crowdRegs)   // dock + Claude spawnati
     }
 
     // ---------- Dov'è il cursore (quando passa sulla nostra superficie) ----------
     // Su Wayland un programma non può sapere dov'è il cursore sopra alle finestre degli altri:
-    // lo sappiamo solo quando passa sul desktop scoperto, sul Claude o sulle photocard.
+    // lo sappiamo solo quando passa sul desktop scoperto, sul Claude o sul dock.
     // L'Item sta sopra a tutto ma non prende clic; l'HoverHandler non blocca gli altri.
     property real hx: -1
     property real hy: -1
@@ -928,6 +929,14 @@ PanelWindow {
     // Ai più vicini al cursore (massimo 48) si appoggia sopra un paio di occhi veri, presi
     // da un pool e riusati: per gli altri non costa niente. Seguono il Claude da soli perché
     // diventano figli del suo Item (che cammina col suo XAnimator).
+    // occhi che seguono il cursore per le skin in pixel art (vedi ClaudeLook.qml)
+    readonly property var crowdSkinEyes: ({
+        catbbi:   [[15, 5, 6, 6, "#FFFFFF", 0, "", [16, 5, 5, 6, "#1E1B18", 2]], [27, 5, 6, 6, "#FFFFFF", 0, "", [27, 5, 5, 6, "#1E1B18", 2]]],
+        myngmyng: [[12, 3, 7, 7, "#1E1B18", 3.5, "", [13, 4, 3, 3, "#FFFFFF", 1.5]], [29, 3, 7, 7, "#1E1B18", 3.5, "", [30, 4, 3, 3, "#FFFFFF", 1.5]]],
+        dalring:  [[14, 5, 5, 3, "#00000000", 0, "col", [14, 5, 5, 3, "#1E1B18", 1.5]], [29, 5, 5, 3, "#00000000", 0, "col", [29, 5, 5, 3, "#1E1B18", 1.5]]],
+        woonbaby: [[11, 7, 3, 3, "#00000000", 0, "col", [11, 7, 3, 3, "#1E1B18", 1.5]], [34, 7, 3, 3, "#00000000", 0, "col", [34, 7, 3, 3, "#1E1B18", 1.5]]],
+        tatpung:  [[14, 8, 8, 4, "#F2F2F2", 1.5, "", [17, 8, 4, 4, "#1E1B18", 1]], [26, 8, 8, 4, "#F2F2F2", 1.5, "", [27, 8, 4, 4, "#1E1B18", 1]]]
+    })
     property var eyePool: []
     property var eyeUsers: []
     Item { id: eyeHolder; visible: false }
@@ -957,6 +966,18 @@ PanelWindow {
                     required property var modelData
                     Rectangle { x: ce.fx(modelData[0], 4); y: modelData[1]; width: 4; height: modelData[2]; color: "#6FB3EE" }
                     Rectangle { x: ce.fx(modelData[0], 4) + 1 + ce.ex; y: modelData[1] + modelData[2] / 2 - 1 + ce.ey; width: 2; height: 2; color: "#141413" }
+                }
+            }
+            Repeater {                   // skin in pixel art: occhio fermo + riflesso che si sposta, o pupilla che si sposta
+                model: win.crowdSkinEyes[ce.skin] || []
+                Item {
+                    required property var modelData     // [x, y, w, h, colore occhio, raggio, fondo?, mobile: [x, y, w, h, colore, raggio]]
+                    Rectangle { visible: modelData[6] !== ""; x: ce.fx(modelData[0] - 1, modelData[2] + 2); y: modelData[1] - 1; width: modelData[2] + 2; height: modelData[3] + 2; color: modelData[6] === "col" ? ce.col : (modelData[6] || "transparent") }
+                    Rectangle { x: ce.fx(modelData[0], modelData[2]); y: modelData[1]; width: modelData[2]; height: modelData[3]; radius: modelData[5]; color: modelData[4] }
+                    Rectangle {
+                        readonly property var m: modelData[7]
+                        x: ce.fx(m[0], m[2]) + 1.5 * ce.ex; y: m[1] + 1.5 * ce.ey; width: m[2]; height: m[3]; radius: m[5]; color: m[4]
+                    }
                 }
             }
             Repeater {                   // 312: occhioni neri, si sposta il riflesso
@@ -1950,8 +1971,11 @@ PanelWindow {
         function spawn(): void { win.spawnClaude(); }
         function spawnMany(n: int): void { for (let i = 0; i < n; i++) win.spawnClaude(); }   // stress test
         function bench(): string { const t0 = Date.now(); for (let i = 0; i < 50; i++) { win.maskKey = ""; win.updateCrowdMask(Date.now()); } const t1 = Date.now(); for (let i = 0; i < 50; i++) win.crowdTick(); const t2 = Date.now(); const t3 = Date.now(); return "mask " + ((t1 - t0) / 50).toFixed(2) + " ms, tick " + ((t2 - t1) / 50).toFixed(2) + " ms, beat " + ((t3 - t2) / 50).toFixed(2) + " ms, regions " + win.crowdRegs.length; }
-        function keeho(): void { win.spawnKeeho(); }
-        function sam(): void { win.spawnSam(); }
+        function keeho(): void { win.spawnType("keeho"); }
+        function sam(): void { win.spawnType("312"); }
+        function spawnType(id: string): void { win.spawnType(id); }   // classic, keeho, 312...
+        function folder(): void { win.toggleDock(); }                 // apre/chiude il dock
+        function group(id: string): void { win.toggleGroup(id); }      // apre/chiude un gruppo del dock (bbnexdo)
         function clear(): void { win.clearCrowd(); }
         function plats(): string { return JSON.stringify(win.plats) + " folla=" + win.crowd.length; }
         function pokeBall(): void { win.throwBall(); }
@@ -2586,6 +2610,7 @@ PanelWindow {
         for (const c of ["#D97757", "#E0855F", "#C96A4B", "#E89A73"]) queueLook(c, "");
         queueLook("#D97757", "keeho");
         queueLook("#9BDB5A", "312");
+        for (const t of dockTypes) if (t.skin) queueLook(t.col, t.skin);
     }
 
     // clic su un Claude della folla: si scambia di posto col Claude principale,
@@ -2663,30 +2688,61 @@ PanelWindow {
         if (!o.skin && particles.length < 300) poof(c.x + 24, 20);
     }
 
-    // ---------- Photocard di Keeho ----------
-    // Le foto delle photocard sono personali e non stanno nel repo: si mettono in photos/
-    // (vedi photos/README.md). Se una foto manca, la sua photocard non compare.
-    property Region cardReg: Region { x: card.x; y: card.y; width: card.visible ? card.width : 0; height: card.visible ? card.height : 0 }
+    // ---------- Dock a cartella (lato sinistro) ----------
+    // Una cartella tipo "Applicazioni": chiusa mostra le anteprime in piccolo,
+    // aperta diventa un dock verticale con uno slot per ogni tipo di Claude.
+    // Per aggiungere un tipo basta una riga qui. La foto dello slot è photos/dock/<id>.png:
+    // se manca, al suo posto c'è il Claude stesso (segnaposto).
+    readonly property var dockTypes: [
+        { id: "classic", name: "Claude", col: "#D97757", skin: "",      bg: "#F3D9CC", fx: ["#D97757", "#F0B49A", "#FFFFFF"] },
+        { id: "keeho",   name: "Keeho",  col: "#D97757", skin: "keeho", bg: "#FBD3E2", fx: ["#F7A8C4", "#FFD1E0", "#FFFFFF", "#E883A8"] },
+        // gruppo BBNEXDO: nel dock stanno dentro una sottoicona che si apre e si chiude
+        { id: "myngmyng", name: "MYNGMYNG", col: "#B3AAA2", skin: "myngmyng", group: "bbnexdo", bg: "#F8C3B3", fx: ["#F2C4CF", "#FFFFFF", "#B3AAA2", "#F6E27A"] },
+        { id: "catbbi",   name: "CATBBI",   col: "#F6E9D3", skin: "catbbi",   group: "bbnexdo", bg: "#F7C6DA", fx: ["#F2A65A", "#F6E9D3", "#F7A8C4", "#FFFFFF"] },
+        { id: "dalring",  name: "DALRING",  col: "#A88768", skin: "dalring",  group: "bbnexdo", bg: "#BDE6F2", fx: ["#8ADCEF", "#FFFFFF", "#D3A574", "#F6F0E2"] },
+        { id: "tatpung",  name: "HAN\nTATPUNG",  col: "#5E5E63", skin: "tatpung",  group: "bbnexdo", bg: "#B9D3F5", fx: ["#8FC1E3", "#F6E27A", "#FFFFFF", "#9CC8E8"] },
+        { id: "312",      name: "312",      col: "#9BDB5A", skin: "312",      group: "bbnexdo", bg: "#DDF3C4", fx: ["#F7A8C4", "#C8F08A", "#FFFFFF", "#FF6B81", "#F6F07A"] },
+        { id: "woonbaby", name: "WOONBABY", col: "#FBFBF8", skin: "woonbaby", group: "bbnexdo", bg: "#BFE8B8", fx: ["#C8202A", "#FFFFFF", "#E2453C"] }
+    ]
+    readonly property var dockGroups: ({ bbnexdo: { name: "BBNEXDO", bg: "#A9D8F5" } })
+    property var dockOpenGroups: ({})
+    function toggleGroup(g) { const o = Object.assign({}, dockOpenGroups); o[g] = !o[g]; dockOpenGroups = o; }
+    // voci del dock: i tipi, con l'icona del gruppo prima del primo dei suoi membri
+    readonly property var dockEntries: {
+        const out = [], seen = {};
+        for (const t of dockTypes) {
+            if (t.group && !seen[t.group]) { seen[t.group] = true; out.push({ kind: "group", id: t.group, g: dockGroups[t.group] }); }
+            out.push({ kind: "type", id: t.id, t: t, group: t.group || "" });
+        }
+        return out;
+    }
+    // riga di ogni voce; i membri di un gruppo chiuso stanno nascosti sotto la sua icona
+    readonly property var dockLayout: {
+        const open = dockOpenGroups, rows = [], hdr = {}, span = {};
+        let n = 0;
+        for (const e of dockEntries) {
+            if (e.kind === "type" && e.group && !open[e.group]) { rows.push({ row: hdr[e.group], shown: false }); continue; }
+            if (e.kind === "group") hdr[e.id] = n;
+            if (e.kind === "type" && e.group) span[e.group] = [span[e.group] ? span[e.group][0] : n, n];
+            rows.push({ row: n, shown: true });
+            n++;
+        }
+        return { rows: rows, count: n, span: span };
+    }
+    property Region dockReg: Region { x: dock.x; y: dock.y; width: dock.width; height: dock.height }
+    function toggleDock() { dock.open = !dock.open; }
+    function dockType(id) { for (const t of dockTypes) if (t.id === id) return t; return null; }
+    // salta fuori dallo slot verso destra
+    function spawnType(id, sx, sy) {
+        const t = dockType(id);
+        if (!t) return;
+        if (sx === undefined) { sx = dock.x + dock.width; sy = dock.y + dock.height / 2; }
+        spawn(18, sx, sy, t.fx, "confetti");
+        const o = { x: sx - 10, y: sy - 20, vx: rnd(2.5, 4.5), vy: -rnd(6, 9) };
+        if (t.skin) { o.skin = t.skin; o.col = t.col; }
+        spawnClaude(o);
+    }
 
-    // ---------- Spilla tonda di 312 (삼한이) ----------
-    property Region card2Reg: Region {
-        shape: RegionShape.Ellipse
-        x: card2.x; y: card2.y; width: card2.visible ? card2.width : 0; height: card2.visible ? card2.height : 0
-    }
-    function spawnSam() {
-        const cx = card2.x + card2.width / 2, cy = card2.y + 10;
-        spawn(22, cx, cy, ["#F7A8C4", "#C8F08A", "#FFFFFF", "#FF6B81", "#F6F07A"], "confetti");
-        const side = cx < win.width / 2 ? 1 : -1;
-        spawnClaude({ x: cx - 24, y: card2.y - 30, vx: side * rnd(1.5, 3.5), vy: -rnd(7, 10), skin: "312", col: "#9BDB5A" });
-    }
-
-    function spawnKeeho() {
-        const cx = card.x + card.width / 2, cy = card.y + 10;
-        spawn(22, cx, cy, ["#F7A8C4", "#FFD1E0", "#FFFFFF", "#E883A8"], "confetti");
-        // salta fuori dalla card verso il centro dello schermo
-        const side = card.x + card.width / 2 < win.width / 2 ? 1 : -1;
-        spawnClaude({ x: cx - 24, y: card.y - 30, vx: side * rnd(1.5, 3.5), vy: -rnd(7, 10), skin: "keeho" });
-    }
     function clearCrowd() {
         crowdEyes(false, 0);
         const now = Date.now();
@@ -2703,7 +2759,10 @@ PanelWindow {
     // posizioni delle finestre da niri (ogni secondo)
     Process {
         id: platProc
-        command: ["sh", "-c", "printf '{\"w\":'; niri msg -j windows; printf ',\"ws\":'; niri msg -j workspaces; printf '}'"]
+        // "ph": le foto sul desktop di ~/.config/photo-widget, solo se quel widget è acceso
+        command: ["sh", "-c", "printf '{\"w\":'; niri msg -j windows; printf ',\"ws\":'; niri msg -j workspaces; printf ',\"ph\":'; " +
+            "if pgrep -f '^qs -p /home/alice/.config/photo-widget' >/dev/null && [ -s /run/user/1000/photo-widgets.json ]; " +
+            "then cat /run/user/1000/photo-widgets.json; else printf '[]'; fi; printf '}'"]
         stdout: StdioCollector { onStreamFinished: win.updatePlats(this.text) }
     }
     Timer {
@@ -2763,9 +2822,10 @@ PanelWindow {
             const tp = w.layout.tile_pos_in_workspace_view;
             if (w.is_floating && tp) out.push({ x1: tp[0], x2: tp[0] + w.layout.tile_size[0], y: tp[1] });
         }
-        if (card.visible) out.push({ x1: card.x + 4, x2: card.x + card.width - 4, y: card.y });
-        if (card2.visible) out.push({ x1: card2.x + card2.width * 0.3, x2: card2.x + card2.width * 0.7, y: card2.y + 4 });
-        plats = out.map(p => ({ x1: Math.max(0, p.x1), x2: Math.min(W, p.x2), y: p.y })).filter(p => p.x2 - p.x1 > 30 && p.y > 0 && p.y < win.height - 40);
+        out.push({ x1: dock.x + 6, x2: dock.x + dock.width - 6, y: dock.y + dock.bodyY });   // sopra alla cartella
+        // sopra alle foto del desktop (angoli arrotondati: si resta un po' dentro ai bordi)
+        for (const ph of (Array.isArray(d.ph) ? d.ph : [])) out.push({ x1: ph.x + 10, x2: ph.x + ph.w - 10, y: ph.y });
+        plats =out.map(p => ({ x1: Math.max(0, p.x1), x2: Math.min(W, p.x2), y: p.y })).filter(p => p.x2 - p.x1 > 30 && p.y > 0 && p.y < win.height - 40);
         recheckPlats();
     }
 
@@ -2841,227 +2901,252 @@ PanelWindow {
         if (rt === 0 && !win.wideMask) updateCrowdMask(now);   // dietro alle finestre la maschera è tutto lo schermo
     }
 
+    // ---------- Dock a cartella ----------
     Item {
-        id: card
+        id: dock
         z: 8
-        visible: cardImg.status === Image.Ready
-        width: 230; height: 230
-        x: 16
-        y: win.height - height - 16
-        property bool dragging: false
-        property real offX: 0
-        property real offY: 0
-        scale: dragging ? 1.08 : (cardMa.pressed ? 0.96 : 1)
-        rotation: dragging ? -3 : 0
-        Behavior on scale { NumberAnimation { duration: 140; easing.type: Easing.OutBack } }
-        Behavior on rotation { NumberAnimation { duration: 140 } }
+        property bool open: true
+        readonly property int pad: 12
+        readonly property int slot: 64
+        readonly property int pitch: 88                // slot + etichetta + spazio
+        readonly property int tabH: 18
+        readonly property int bodyY: tabH - 4
+        readonly property int openH: pad * 2 + win.dockLayout.count * pitch - 8
+        readonly property int closedH: 88
+        property real bodyH: open ? openH : closedH
+        Behavior on bodyH { NumberAnimation { duration: 260; easing.type: Easing.OutCubic } }
+        x: 12
+        y: 16                                           // in alto a sinistra: si apre verso il basso
+        width: 88
+        height: bodyY + bodyH
 
         // ombra
-        Rectangle { x: 5; y: 7; width: parent.width - 6; height: parent.height - 6; radius: 10; color: "#000000"; opacity: 0.28 }
+        Rectangle { x: 3; y: dock.bodyY + 6; width: parent.width; height: dock.bodyH; radius: 20; color: "#000000"; opacity: 0.3 }
+        // linguetta della cartella (clic: apri/chiudi)
+        Rectangle {
+            id: dockTab
+            x: 10; y: 0; width: 46; height: dock.tabH + 10; radius: 8
+            color: tabMa.containsMouse ? "#E8896A" : "#D97757"
+            Behavior on color { ColorAnimation { duration: 120 } }
+            Text {
+                x: 0; y: 1; width: parent.width; height: dock.tabH - 2
+                horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+                text: dock.open ? "▴" : "▾"; color: "#FFFFFF"; font.pixelSize: 11; font.bold: true
+            }
+            MouseArea { id: tabMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: win.toggleDock() }
+        }
+        // corpo della cartella
+        Rectangle {
+            id: dockBody
+            y: dock.bodyY; width: parent.width; height: dock.bodyH; radius: 20
+            color: "#262321"; opacity: 0.92
+            border.width: 1; border.color: "#3E3A36"
+        }
+        Rectangle {                                    // bordo chiaro in cima, come il lembo davanti
+            x: 14; y: dock.bodyY + 1; width: parent.width - 28; height: 2; radius: 1
+            color: "#FFFFFF"; opacity: 0.12
+        }
 
-        // nastro rosa a pieghe
-        GCanvas {
-            cached: true
-            id: ribbon
-            anchors.fill: parent
-            onPaint: {
-                const ctx = getContext("2d");
-                const W = width, H = height, b = 18;   // larghezza nastro
-                ctx.clearRect(0, 0, W, H);
-                // base del nastro con bordo esterno a smerlo
-                ctx.fillStyle = "#F4A3C0";
-                ctx.fillRect(4, 4, W - 8, H - 8);
-                const step = 7;
-                for (let t = 4; t <= W - 4; t += step) {
-                    for (const [x, y] of [[t, 4], [t, H - 4], [4, t], [W - 4, t]]) {
-                        ctx.beginPath(); ctx.arc(x, y, 3.6, 0, Math.PI * 2); ctx.fill();
+        // chiusa: anteprime 2x2, come l'icona di una cartella di app
+        Grid {
+            x: dock.pad + 2; y: dock.bodyY + dock.pad + 2
+            columns: 2; spacing: 4
+            opacity: dock.open ? 0 : 1
+            visible: opacity > 0
+            Behavior on opacity { NumberAnimation { duration: 160 } }
+            Repeater {
+                model: win.dockTypes.slice(0, 4)
+                Rectangle {
+                    required property var modelData
+                    width: 28; height: 28; radius: 8; color: modelData.bg; clip: true
+                    ClaudeLook {
+                        x: 4; y: 10; scale: 0.42; transformOrigin: Item.TopLeft
+                        col: modelData.col; skin: modelData.skin
                     }
                 }
-                // pieghe: spicchi scuri e chiari che si aprono verso l'esterno
-                function pleats(x0, y0, x1, y1, ox, oy) {
-                    const len = Math.hypot(x1 - x0, y1 - y0), n = Math.floor(len / step);
-                    const ux = (x1 - x0) / len, uy = (y1 - y0) / len;
-                    for (let i = 0; i < n; i++) {
-                        const a = i * step, m = a + step / 2, e = a + step;
-                        // punto interno (stretto) -> bordo esterno (largo)
-                        const ix = x0 + ux * m, iy = y0 + uy * m;
-                        ctx.fillStyle = "#E37FA3";
-                        ctx.beginPath();
-                        ctx.moveTo(ix - ux * 1, iy - uy * 1);
-                        ctx.lineTo(ix + ux * 1, iy + uy * 1);
-                        ctx.lineTo(x0 + ux * e + ox * b, y0 + uy * e + oy * b);
-                        ctx.lineTo(x0 + ux * m + ox * b, y0 + uy * m + oy * b);
-                        ctx.closePath(); ctx.fill();
-                        ctx.fillStyle = "#FBC9DA";
-                        ctx.beginPath();
-                        ctx.moveTo(ix - ux * 0.6, iy - uy * 0.6);
-                        ctx.lineTo(x0 + ux * (a + 1) + ox * b, y0 + uy * (a + 1) + oy * b);
-                        ctx.lineTo(x0 + ux * (a + 2.5) + ox * b, y0 + uy * (a + 2.5) + oy * b);
-                        ctx.closePath(); ctx.fill();
+            }
+        }
+        MouseArea {                                    // chiusa: clic ovunque la apre
+            y: dock.bodyY; width: parent.width; height: dock.bodyH
+            enabled: !dock.open
+            cursorShape: Qt.PointingHandCursor
+            onClicked: win.toggleDock()
+        }
+
+        // aperta: uno slot per tipo, più le sottoicone dei gruppi
+        Item {
+            y: dock.bodyY; width: parent.width; height: dock.bodyH
+            clip: true
+            opacity: dock.open ? 1 : 0
+            visible: opacity > 0
+            Behavior on opacity { NumberAnimation { duration: 200 } }
+            // gruppo aperto: un fondo un po' più chiaro dietro ai suoi membri, come una sottocartella
+            Repeater {
+                model: Object.keys(win.dockGroups)
+                Rectangle {
+                    required property string modelData
+                    readonly property var sp: win.dockLayout.span[modelData]
+                    readonly property int hdrRow: { for (let i = 0; i < win.dockEntries.length; i++) if (win.dockEntries[i].kind === "group" && win.dockEntries[i].id === modelData) return win.dockLayout.rows[i].row; return 0; }
+                    x: 5; width: dock.width - 10; radius: 16
+                    y: dock.pad + hdrRow * dock.pitch - 7
+                    height: (sp ? (sp[1] - hdrRow) * dock.pitch : 0) + dock.slot + 22
+                    color: "#FFFFFF"; opacity: sp ? 0.07 : 0
+                    Behavior on height { NumberAnimation { duration: 260; easing.type: Easing.OutCubic } }
+                    Behavior on opacity { NumberAnimation { duration: 200 } }
+                }
+            }
+            Repeater {
+                model: win.dockEntries
+                Item {
+                    id: dslot
+                    required property var modelData
+                    required property int index
+                    readonly property bool isGroup: modelData.kind === "group"
+                    readonly property var t: isGroup ? null : modelData.t
+                    readonly property var lay: win.dockLayout.rows[index]
+                    readonly property bool shown: lay.shown
+                    z: isGroup ? 2 : 1                 // i membri si richiudono sotto l'icona del gruppo
+                    x: dock.pad; y: dock.pad + lay.row * dock.pitch
+                    Behavior on y { NumberAnimation { duration: 260; easing.type: Easing.OutCubic } }
+                    opacity: shown ? 1 : 0
+                    Behavior on opacity { NumberAnimation { duration: shown ? 260 : 140 } }
+                    visible: opacity > 0
+                    enabled: shown
+                    width: dock.slot; height: dock.pitch
+                    property real bounce: 0
+                    readonly property bool hasPhoto: photo.status === Image.Ready
+
+                    Item {
+                        id: tile
+                        width: dock.slot; height: dock.slot
+                        transform: Translate { x: dslot.bounce }
+                        scale: slotMa.pressed ? 0.92 : slotMa.containsMouse ? 1.1 : (dslot.shown ? 1 : 0.6)
+                        Behavior on scale { NumberAnimation { duration: 140; easing.type: Easing.OutBack } }
+
+                        Rectangle { id: tileBg; anchors.fill: parent; radius: 16; color: dslot.isGroup ? dslot.modelData.g.bg : dslot.t.bg }
+                        // icona del gruppo: tutti i suoi mini-Claude in posa, come nella foto
+                        Loader {
+                            anchors.fill: parent
+                            active: dslot.isGroup
+                            sourceComponent: groupArt
+                        }
+                        // segnaposto: il Claude stesso, che cammina quando ci passi sopra
+                        ClaudeLook {
+                            id: dlook
+                            visible: !dslot.isGroup && !dslot.hasPhoto
+                            x: 8; y: 26
+                            col: dslot.t ? dslot.t.col : "#D97757"; skin: dslot.t ? dslot.t.skin : ""
+                            blink: dslotBlink.on
+                        }
+                        Timer {
+                            interval: 170; repeat: true; running: slotMa.containsMouse && !dslot.hasPhoto && !dslot.isGroup
+                            onTriggered: dlook.frame = 1 - dlook.frame
+                            onRunningChanged: if (!running) dlook.frame = 0
+                        }
+                        Timer {
+                            id: dslotBlink
+                            property bool on: false
+                            interval: on ? 140 : 2500 + Math.random() * 3000; repeat: true; running: !dslot.hasPhoto && !dslot.isGroup && dslot.shown
+                            onTriggered: on = !on
+                        }
+                        // foto (photos/dock/<id>.png), ritagliata con gli angoli tondi
+                        Image {
+                            id: photo
+                            anchors.fill: parent
+                            source: dslot.isGroup ? "" : Qt.resolvedUrl("photos/dock/" + dslot.t.id + ".png")
+                            sourceSize.width: 128; sourceSize.height: 128
+                            fillMode: Image.PreserveAspectCrop
+                            smooth: true; mipmap: true
+                            visible: false
+                        }
+                        MultiEffect {
+                            anchors.fill: parent
+                            visible: dslot.hasPhoto
+                            source: photo
+                            maskEnabled: true
+                            maskSource: tileMask
+                            maskThresholdMin: 0.5; maskSpreadAtMin: 1.0
+                        }
+                        Item {
+                            id: tileMask
+                            anchors.fill: parent; visible: false
+                            layer.enabled: true; layer.smooth: true
+                            Rectangle { anchors.fill: parent; radius: 16; color: "black" }
+                        }
+                        Rectangle {                    // riflesso sottile in alto
+                            anchors.fill: parent; radius: 16; color: "transparent"
+                            border.width: 1; border.color: "#FFFFFF"; opacity: slotMa.containsMouse ? 0.5 : 0.18
+                        }
+                        // gruppo: pallino con la freccia (giù = chiuso, su = aperto)
+                        Rectangle {
+                            visible: dslot.isGroup
+                            x: dock.slot - 12; y: -5; width: 16; height: 16; radius: 8
+                            color: "#262321"; border.width: 1; border.color: "#FFFFFF"
+                            Text {
+                                anchors.fill: parent
+                                horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+                                text: win.dockOpenGroups[dslot.modelData.id] ? "\u25B4" : "\u25BE"
+                                color: "#FFFFFF"; font.pixelSize: 9; font.bold: true
+                            }
+                        }
+                    }
+                    Text {
+                        y: dock.slot + (text.indexOf("\n") >= 0 ? 0 : 3); width: dock.slot   // su due righe sta più attaccata all'icona
+                        horizontalAlignment: Text.AlignHCenter
+                        text: dslot.isGroup ? dslot.modelData.g.name : dslot.t.name
+                        color: "#F0EEE6"; opacity: 0.85
+                        font.pixelSize: text.indexOf("\n") >= 0 ? 9 : 11; font.bold: true
+                        fontSizeMode: Text.HorizontalFit; minimumPixelSize: 8   // i nomi lunghi si rimpiccioliscono
+                        lineHeight: 0.8                // i nomi su due righe ("HAN\nTATPUNG") restano nello slot
+                        elide: Text.ElideRight
+                    }
+                    MouseArea {
+                        id: slotMa
+                        width: dock.slot; height: dock.slot
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: {
+                            if (dslot.isGroup) { win.toggleGroup(dslot.modelData.id); return; }
+                            const p = mapToItem(win.contentItem, width, height / 2);
+                            win.spawnType(dslot.t.id, p.x, p.y);
+                            bounceAnim.restart();
+                        }
+                    }
+                    SequentialAnimation {              // saltello verso destra, come un'app che si apre
+                        id: bounceAnim
+                        NumberAnimation { target: dslot; property: "bounce"; to: 7; duration: 90; easing.type: Easing.OutQuad }
+                        NumberAnimation { target: dslot; property: "bounce"; to: 0; duration: 260; easing.type: Easing.OutBounce }
                     }
                 }
-                pleats(b, b, W - b, b, 0, -1);
-                pleats(b, H - b, W - b, H - b, 0, 1);
-                pleats(b, b, b, H - b, -1, 0);
-                pleats(W - b, b, W - b, H - b, 1, 0);
-                // angoli: piccolo fiocco a ventaglio
-                for (const [cx, cy] of [[b, b], [W - b, b], [b, H - b], [W - b, H - b]]) {
-                    for (let k = 0; k < 6; k++) {
-                        const a0 = k * Math.PI / 3, a1 = a0 + Math.PI / 6;
-                        ctx.fillStyle = k % 2 ? "#E37FA3" : "#FBC9DA";
-                        ctx.beginPath(); ctx.moveTo(cx, cy);
-                        ctx.arc(cx, cy, 9, a0, a1); ctx.closePath(); ctx.fill();
+            }
+        }
+        // icona del gruppo BBNEXDO (da photos/bbnexdo.png): Woonbaby che vola in alto,
+        // 312 e Catbbi ai lati, Dalring, Myngmyng e Tatpung davanti
+        Component {
+            id: groupArt
+            Item {
+                clip: true
+                Repeater {                             // cuoricini e nuvolette
+                    model: [[10, 10, 3, "#F07C8C"], [51, 20, 3, "#F07C8C"], [5, 22, 6, "#FFFFFF"], [46, 56, 6, "#FFFFFF"]]
+                    Rectangle { required property var modelData; x: modelData[0]; y: modelData[1]; width: modelData[2]; height: modelData[2] * (modelData[3] === "#FFFFFF" ? 0.6 : 1); radius: modelData[2] / 2; color: modelData[3] }
+                }
+                Repeater {
+                    //        [skin, colore, x, y, rotazione, posa]
+                    model: [["woonbaby", "#FBFBF8", 21, 10, 0, "held"],
+                            ["312", "#9BDB5A", 5, 26, -12, ""], ["catbbi", "#F6E9D3", 37, 26, 12, ""],
+                            ["dalring", "#A88768", 3, 42, -6, ""], ["tatpung", "#5E5E63", 39, 42, 6, ""],
+                            ["myngmyng", "#B3AAA2", 21, 41, 0, ""]]
+                    ClaudeLook {
+                        required property var modelData
+                        x: modelData[2]; y: modelData[3]
+                        scale: 0.46; transformOrigin: Item.TopLeft
+                        rotation: modelData[4]
+                        col: modelData[1]; skin: modelData[0]
+                        held: modelData[5] === "held"
                     }
-                    ctx.fillStyle = "#FFFFFF";
-                    ctx.beginPath(); ctx.arc(cx, cy, 3.2, 0, Math.PI * 2); ctx.fill();
-                    ctx.fillStyle = "#F4A3C0";
-                    ctx.beginPath(); ctx.arc(cx, cy, 1.8, 0, Math.PI * 2); ctx.fill();
-                }
-                // cucitura interna
-                ctx.strokeStyle = "#C9547E"; ctx.lineWidth = 1.5;
-                ctx.strokeRect(b - 1, b - 1, W - 2 * b + 2, H - 2 * b + 2);
-                ctx.strokeStyle = "#FFFFFF"; ctx.lineWidth = 1; ctx.setLineDash([2, 3]);
-                ctx.strokeRect(b - 5, b - 5, W - 2 * b + 10, H - 2 * b + 10);
-                ctx.setLineDash([]);
-            }
-        }
-        Image {
-            id: cardImg
-            x: 18; y: 18; width: parent.width - 36; height: parent.height - 36
-            source: Qt.resolvedUrl("photos/keeho.png")
-            sourceSize.width: 400; sourceSize.height: 400
-            fillMode: Image.PreserveAspectCrop
-            smooth: true; mipmap: true
-        }
-
-        MouseArea {
-            id: cardMa
-            anchors.fill: parent
-            cursorShape: card.dragging ? Qt.ClosedHandCursor : Qt.PointingHandCursor
-            property real sx: 0
-            property real sy: 0
-            onPressed: (m) => {
-                const p = mapToItem(win.contentItem, m.x, m.y);
-                sx = p.x; sy = p.y;
-                card.offX = p.x - card.x; card.offY = p.y - card.y;
-                cardHold.restart();
-            }
-            onPositionChanged: (m) => {
-                const p = mapToItem(win.contentItem, m.x, m.y);
-                if (card.dragging) {
-                    card.x = Math.max(0, Math.min(win.width - card.width, p.x - card.offX));
-                    card.y = Math.max(0, Math.min(win.height - card.height, p.y - card.offY));
                 }
             }
-            onReleased: {
-                if (cardHold.running) { cardHold.stop(); win.spawnKeeho(); }
-                else if (card.dragging) { card.dragging = false; platProc.running = true; }
-            }
-            onCanceled: { cardHold.stop(); card.dragging = false; }
         }
-        Timer { id: cardHold; interval: 280; onTriggered: card.dragging = true }
-    }
-
-    Item {
-        id: card2
-        z: 8
-        visible: card2Img.status === Image.Ready
-        width: 180; height: 180
-        x: 262
-        y: win.height - height - 16
-        property bool dragging: false
-        property real offX: 0
-        property real offY: 0
-        scale: dragging ? 1.08 : (card2Ma.pressed ? 0.96 : 1)
-        rotation: dragging ? -6 : 0
-        Behavior on scale { NumberAnimation { duration: 140; easing.type: Easing.OutBack } }
-        Behavior on rotation { NumberAnimation { duration: 140 } }
-
-        Rectangle { x: 5; y: 7; width: parent.width - 6; height: parent.height - 6; radius: width / 2; color: "#000000"; opacity: 0.28 }
-
-        // nastro rosa a pieghe tutto attorno
-        GCanvas {
-            cached: true
-            anchors.fill: parent
-            onPaint: {
-                const ctx = getContext("2d");
-                const W = width, c = W / 2, b = 16;
-                const R = c - 4, ri = c - b;
-                ctx.clearRect(0, 0, W, W);
-                ctx.fillStyle = "#F4A3C0";
-                ctx.beginPath(); ctx.arc(c, c, R, 0, Math.PI * 2); ctx.fill();
-                const n = Math.floor(2 * Math.PI * R / 7);
-                const da = Math.PI * 2 / n;
-                for (let i = 0; i < n; i++) {     // bordo a smerlo
-                    const a = i * da;
-                    ctx.beginPath(); ctx.arc(c + Math.cos(a) * R, c + Math.sin(a) * R, 3.6, 0, Math.PI * 2); ctx.fill();
-                }
-                for (let i = 0; i < n; i++) {     // pieghe a ventaglio
-                    const a = i * da, m = a + da / 2;
-                    ctx.fillStyle = "#E37FA3";
-                    ctx.beginPath();
-                    ctx.moveTo(c + Math.cos(m) * ri, c + Math.sin(m) * ri);
-                    ctx.lineTo(c + Math.cos(m) * (R + 2), c + Math.sin(m) * (R + 2));
-                    ctx.lineTo(c + Math.cos(a + da) * (R + 2), c + Math.sin(a + da) * (R + 2));
-                    ctx.closePath(); ctx.fill();
-                    ctx.fillStyle = "#FBC9DA";
-                    ctx.beginPath();
-                    ctx.moveTo(c + Math.cos(m) * ri, c + Math.sin(m) * ri);
-                    ctx.lineTo(c + Math.cos(a + da * 0.1) * R, c + Math.sin(a + da * 0.1) * R);
-                    ctx.lineTo(c + Math.cos(a + da * 0.3) * R, c + Math.sin(a + da * 0.3) * R);
-                    ctx.closePath(); ctx.fill();
-                }
-                ctx.strokeStyle = "#FFFFFF"; ctx.lineWidth = 1; ctx.setLineDash([2, 3]);
-                ctx.beginPath(); ctx.arc(c, c, ri + 5, 0, Math.PI * 2); ctx.stroke();
-                ctx.setLineDash([]);
-                ctx.strokeStyle = "#C9547E"; ctx.lineWidth = 1.5;
-                ctx.beginPath(); ctx.arc(c, c, ri + 1, 0, Math.PI * 2); ctx.stroke();
-                // fiocchetto in alto a destra
-                const bx = c + Math.cos(-Math.PI / 4) * (R - 6), by = c + Math.sin(-Math.PI / 4) * (R - 6);
-                ctx.fillStyle = "#FF8FB8";
-                ctx.beginPath(); ctx.moveTo(bx, by); ctx.lineTo(bx - 14, by - 9); ctx.lineTo(bx - 12, by + 8); ctx.closePath(); ctx.fill();
-                ctx.beginPath(); ctx.moveTo(bx, by); ctx.lineTo(bx + 14, by - 9); ctx.lineTo(bx + 12, by + 8); ctx.closePath(); ctx.fill();
-                ctx.fillStyle = "#E3608F";
-                ctx.beginPath(); ctx.moveTo(bx, by); ctx.lineTo(bx - 6, by + 14); ctx.lineTo(bx - 2, by + 14); ctx.closePath(); ctx.fill();
-                ctx.beginPath(); ctx.moveTo(bx, by); ctx.lineTo(bx + 6, by + 14); ctx.lineTo(bx + 2, by + 14); ctx.closePath(); ctx.fill();
-                ctx.fillStyle = "#FFFFFF";
-                ctx.beginPath(); ctx.arc(bx, by, 3.5, 0, Math.PI * 2); ctx.fill();
-            }
-        }
-        Image {
-            id: card2Img
-            x: 16; y: 16; width: parent.width - 32; height: parent.height - 32
-            source: Qt.resolvedUrl("photos/sam.png")
-            sourceSize.width: 360; sourceSize.height: 360
-            smooth: true; mipmap: true
-        }
-
-        MouseArea {
-            id: card2Ma
-            anchors.fill: parent
-            // solo dentro al cerchio
-            function inside(m) { const c = width / 2; return Math.hypot(m.x - c, m.y - c) <= c; }
-            cursorShape: card2.dragging ? Qt.ClosedHandCursor : Qt.PointingHandCursor
-            onPressed: (m) => {
-                if (!inside(m)) { m.accepted = false; return; }
-                const p = mapToItem(win.contentItem, m.x, m.y);
-                card2.offX = p.x - card2.x; card2.offY = p.y - card2.y;
-                card2Hold.restart();
-            }
-            onPositionChanged: (m) => {
-                const p = mapToItem(win.contentItem, m.x, m.y);
-                if (card2.dragging) {
-                    card2.x = Math.max(0, Math.min(win.width - card2.width, p.x - card2.offX));
-                    card2.y = Math.max(0, Math.min(win.height - card2.height, p.y - card2.offY));
-                }
-            }
-            onReleased: {
-                if (card2Hold.running) { card2Hold.stop(); win.spawnSam(); }
-                else if (card2.dragging) { card2.dragging = false; platProc.running = true; }
-            }
-            onCanceled: { card2Hold.stop(); card2.dragging = false; }
-        }
-        Timer { id: card2Hold; interval: 280; onTriggered: card2.dragging = true }
     }
 
     Item {

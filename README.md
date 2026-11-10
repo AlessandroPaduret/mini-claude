@@ -1,6 +1,6 @@
 # Mini Claude
 
-Un piccolo Claude in pixel art che vive sul desktop: cammina sul fondo dello schermo, reagisce ai clic, fa meme, si arrabbia, spara kamehameha e si può moltiplicare a volontà. In più ci sono due photocard decorate da cui escono dei Claude "travestiti".
+Un piccolo Claude in pixel art che vive sul desktop: cammina sul fondo dello schermo, reagisce ai clic, fa meme, si arrabbia, spara kamehameha e si può moltiplicare a volontà. In alto a sinistra c'è un dock a cartella da cui escono dei Claude "travestiti".
 
 Funziona **solo su Linux con Wayland**, ed è pensato per **niri** con **Quickshell** (qui `noctalia-qs`).
 
@@ -46,33 +46,32 @@ Oppure a mano: `qs -p ~/.config/mini-claude/shell.qml`.
 | non-numeri | "Bocciato" |
 
 ### I Claude spawnati
-- Cadono dall'alto, camminano sul fondo dello schermo e **sopra le finestre**, saltano da una finestra all'altra e camminano anche sopra le photocard.
+- Cadono dall'alto, camminano sul fondo dello schermo e **sopra le finestre**, saltano da una finestra all'altra e camminano anche sopra il dock e sopra le foto del desktop di `~/.config/photo-widget` (quando sono accese: le loro posizioni sono in `/run/user/1000/photo-widgets.json`).
 - Non c'è un limite al numero.
 - Se ne clicchi uno, si scambia di posto con il Claude principale (sono identici), che fa l'azione proprio lì.
 - Quando atterrano si schiacciano un attimo; quando saltano si allungano.
 - Anche loro ti guardano: i più vicini al cursore (fino a 48) muovono gli occhi verso di lui.
 - **Drag and drop**: tienilo premuto (o trascinalo subito) e spostalo dove vuoi. Quando lo prendi si schiaccia e si allunga, mentre è in mano scalcia e dondola come un pendolo (lo tieni per la testa) e sta davanti alle finestre. Al rilascio cade giù e atterra sulla finestra o sul fondo sotto di lui. Se lo rilasci mentre muovi il mouse di scatto, viene lanciato con quella velocità, e se il lancio è forte vola girando su se stesso.
 
-### Le photocard
-| Widget | Forma | Clic | Claude che esce |
-|---|---|---|---|
-| Keeho (`photos/keeho.png`) | quadrata, 230 px | spawna un Claude-Keeho | cappuccio a righe, frangia, occhi azzurri, collanina |
-| 312 / 삼한이 (`photos/sam.png`) | tonda, 180 px | spawna un Claude-312 | verde, antenne, ciuffo di foglie, coniglietto, occhioni |
+### Il dock a cartella
+In alto a sinistra c'è una cartella, come quelle delle app: aperta è un dock verticale con uno slot per ogni tipo di Claude.
 
-- Le foto si mettono in `photos/` (vedi `photos/README.md`); se una manca, quella photocard non compare.
-- **Tenere premuto e trascinare** per spostarle (la posizione non viene salvata: al riavvio tornano in basso a sinistra).
-- Cliccando un Claude travestito fa un saltino con i cuoricini (restano travestiti, non fanno le azioni del Claude principale).
+- **Clic su uno slot**: spawna quel tipo di Claude, che salta fuori verso destra.
+- Tipi: Claude classico, Keeho e il gruppo **BBNEXDO**: una sottoicona con tutti e sei in posa (come nella foto del gruppo) che al clic si apre e mostra i suoi membri sotto, e al secondo clic si richiude. Dentro, in ordine, ci sono le skin in pixel art MYNGMYNG (lupacchiotto grigio col muso bianco e il nasone nero), CATBBI (gattina crema a macchie arancioni), DALRING (lontra assonnata), HAN TATPUNG (gatto grigio imbronciato con gli occhialini da nuoto), 312 e WOONBABY (omino bianco tutto faccia, con i guantoni rossi).
+- **Clic sulla linguetta arancione**: chiude la cartella (diventa un'icona con le anteprime 2×2) o la riapre.
+- Ogni slot mostra la foto `photos/dock/<id>.png`; finché manca c'è il Claude stesso come segnaposto, che cammina quando ci passi sopra.
+- Per aggiungere un tipo: il disegno va in `skinPixels` (e gli occhi in `skinEyes`) in `ClaudeLook.qml`, come lista di rettangoli `[x, y, w, h, colore, raggio, bordo]`; poi una riga in `dockTypes` in `shell.qml` (con `group: "<id>"` finisce dentro un gruppo di `dockGroups`), e se vuoi che gli occhi seguano il cursore anche una in `crowdSkinEyes`.
 
 ## Come funziona
 
 Tutto sta in `shell.qml`, un unico file QML eseguito da Quickshell.
 
 - **Una finestra trasparente a tutto schermo.** È un `PanelWindow` del protocollo *layer-shell* di Wayland, cioè lo stesso tipo di superficie che usano barre e sfondi. Non ha bordi, non occupa spazio e non compare tra le finestre.
-- **Click-through con la maschera.** Finché sta dietro alle finestre la superficie riceve il puntatore su tutto lo schermo: le finestre stanno sopra e prendono i loro clic come sempre, a noi arriva solo il desktop scoperto. Così si sa dov'è il cursore (un `HoverHandler`), che altrimenti su Wayland non si può sapere. Quando passa davanti a tutto, la maschera (`mask: Region { ... }`) si restringe al Claude principale, alle photocard e alla folla, e il resto passa alle finestre sotto. Durante inseguimento e battaglia è a tutto schermo.
+- **Click-through con la maschera.** Finché sta dietro alle finestre la superficie riceve il puntatore su tutto lo schermo: le finestre stanno sopra e prendono i loro clic come sempre, a noi arriva solo il desktop scoperto. Così si sa dov'è il cursore (un `HoverHandler`), che altrimenti su Wayland non si può sapere. Quando passa davanti a tutto, la maschera (`mask: Region { ... }`) si restringe al Claude principale, al dock e alla folla, e il resto passa alle finestre sotto. Durante inseguimento e battaglia è a tutto schermo.
 - **Dietro o davanti alle finestre.** Normalmente la superficie sta sul livello `Bottom` (sopra lo sfondo, sotto le finestre). Quando il Claude fa un'azione passa a `Overlay`, davanti a tutto, e poi torna giù. La regola è la proprietà `onTop`.
 - **Tastiera solo quando serve.** La tastiera viene presa (`WlrKeyboardFocus.Exclusive`) solo mentre ti chiede un numero.
 - **Rendering sulla GPU.** Qt Quick disegna con OpenGL sulla scheda video (render loop in un thread separato). Il `Canvas` di QML invece rasterizza con la CPU, quindi non viene più usato:
-  - **`GCanvas.qml`** sostituisce il `Canvas` con la stessa API 2D (`fillRect`, `arc`, `fill`, `stroke`, trasformazioni, `fillText`, gradienti), ma trasforma ogni disegno in oggetti del scene graph: `Rectangle`, `Shape` con `CurveRenderer` (antialiasing calcolato nello shader) e `Text`. I disegni statici (photocard, cursori, ball, corna) hanno `cached: true`: la GPU li renderizza una volta in una texture e poi li disegna come un solo quadrato.
+  - **`GCanvas.qml`** sostituisce il `Canvas` con la stessa API 2D (`fillRect`, `arc`, `fill`, `stroke`, trasformazioni, `fillText`, gradienti), ma trasforma ogni disegno in oggetti del scene graph: `Rectangle`, `Shape` con `CurveRenderer` (antialiasing calcolato nello shader) e `Text`. I disegni statici (cursori, ball, corna) hanno `cached: true`: la GPU li renderizza una volta in una texture e poi li disegna come un solo quadrato.
   - **Shader** (`shaders/*.frag`, compilati in `.qsb` con `qsb`): il portale della kamehameha e lo "static" del jumpscare sono calcolati pixel per pixel dalla GPU.
   - **Particelle** (coriandoli, fumo, cuoricini): un pool di `Rectangle` riusati, con un tetto di 1500 particelle.
   - **Pioggia Matrix**: glifi `Text` riusati, la scia sfuma con `OpacityAnimator` nel thread di rendering.
@@ -93,7 +92,7 @@ Tutto sta in `shell.qml`, un unico file QML eseguito da Quickshell.
   qs ipc --pid $(pgrep -f '^qs -p .*mini-claude/shell.qml') call miniclaude <funzione>
   ```
 
-  Funzioni: `chat <messaggio>`, `term <codice> <ms> <comando>` (quello che chiama l'hook di fish), `spawn`, `spawnMany <n>` (stress test), `bench` (tempi delle funzioni della folla), `clear`, `keeho`, `sam`, `number <n>`, `demo` (mostra tutti i numeri uno dopo l'altro), `stop`, `kame`, `idol`, `idolVoce`, `poke`, `pokeBall`, `plats` (stampa le piattaforme calcolate e quanti Claude ci sono).
+  Funzioni: `chat <messaggio>`, `term <codice> <ms> <comando>` (quello che chiama l'hook di fish), `spawn`, `spawnMany <n>` (stress test), `bench` (tempi delle funzioni della folla), `clear`, `keeho`, `sam` (come cliccare gli slot del dock), `spawnType <id>` (uno dei tipi del dock), `folder` (apre/chiude il dock), `group bbnexdo` (apre/chiude il gruppo), `number <n>`, `demo` (mostra tutti i numeri uno dopo l'altro), `stop`, `kame`, `idol`, `idolVoce`, `poke`, `pokeBall`, `plats` (stampa le piattaforme calcolate e quanti Claude ci sono).
 
   `bin/mini-claude-call <funzione>` fa la stessa cosa, ma se il mini Claude non gira o ha perso la sua superficie lo riavvia prima.
 
@@ -105,7 +104,7 @@ Tutto sta in `shell.qml`, un unico file QML eseguito da Quickshell.
 | `GCanvas.qml` | sostituto del `Canvas` che disegna con la GPU |
 | `ClaudeLook.qml` | aspetto dei Claude della folla (stampo per le texture delle pose) |
 | `shaders/*.frag`, `*.qsb` | shader del portale e dello static (sorgente e compilato) |
-| `photos/` | le foto delle photocard: non sono nel repo, le metti tu (vedi `photos/README.md`) |
+| `photos/` | le foto delle icone del dock: non sono nel repo, le metti tu (vedi `photos/README.md`) |
 | `scream.wav` | suono del jumpscare (sintetizzato) |
 | `bin/mini-claude` | accende/spegne (copia di `~/.local/bin/mini-claude`) |
 | `bin/mini-claude-call` | chiama una funzione IPC, riavviando se serve (copia di `~/.local/bin/mini-claude-call`) |
@@ -127,9 +126,9 @@ Tutto sta in `shell.qml`, un unico file QML eseguito da Quickshell.
 - Le finestre in modalità a schede o a schermo intero non sono gestite in modo speciale.
 - Oltre qualche migliaio di Claude il processo supera un core. `spawnMany` con numeri enormi blocca per qualche secondo mentre li crea.
 - Gli shader vanno ricompilati dopo una modifica: `/usr/lib/qt6/bin/qsb --glsl "100es,120,150" --hlsl 50 --msl 12 -o x.frag.qsb x.frag`.
-- La posizione delle photocard non viene salvata.
-- Gli occhi seguono il cursore solo quando passa sul desktop scoperto, sul Claude o sulle photocard: sopra le finestre degli altri Wayland non lo dice.
+- Il dock non si sposta e non ricorda se era chiuso.
+- Gli occhi seguono il cursore solo quando passa sul desktop scoperto, sul Claude o sul dock: sopra le finestre degli altri Wayland non lo dice.
 - I clic sul desktop scoperto (lo sfondo) arrivano al mini Claude e non allo sfondo.
 - Ogni messaggio in chat è una richiesta a Claude: usa il tuo account.
 - `noctalia-qs` è compilato per Qt 6.11 mentre il sistema ha Qt 6.12: Quickshell avvisa che potrebbe crashare.
-- Le foto delle photocard non sono incluse: senza file in `photos/` le photocard non compaiono.
+- Le foto del dock non sono incluse: senza file in `photos/dock/` gli slot mostrano il Claude come segnaposto.
