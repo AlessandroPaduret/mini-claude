@@ -41,8 +41,39 @@ PanelWindow {
         y: win.wideMask ? 0 : claude.y
         width: win.wideMask ? win.width : claude.width
         height: win.wideMask ? win.height : claude.height
-        regions: win.wideMask ? [] : [win.dockReg].concat(win.crowdRegs)   // dock + Claude spawnati
+        regions: win.wideMask ? (win.onTop ? [] : win.holeRegs) : [win.dockReg].concat(win.crowdRegs)   // dock + Claude spawnati
     }
+
+    // ---------- Altri widget del desktop sotto di noi ----------
+    // Dietro alle finestre copriamo tutto lo schermo e ci prenderemmo i clic dei widget
+    // che stanno nello stesso livello. Il mini-player di Spotify (~/.local/bin/spotify-mini)
+    // scrive dove si trova in $XDG_RUNTIME_DIR/spotify-mini.rect ("x y larghezza altezza"):
+    // lì lasciamo un buco, così i clic arrivano a lui.
+    property var holeRect: null
+    function parseHole(t) {
+        const p = (t || "").trim().split(/\s+/).map(Number);
+        win.holeRect = (p.length === 4 && p.every(n => !isNaN(n)) && p[2] > 0 && p[3] > 0)
+            ? { x: p[0], y: p[1], w: p[2], h: p[3] } : null;
+    }
+    FileView {
+        id: holeFile
+        path: (Quickshell.env("XDG_RUNTIME_DIR") || "/tmp") + "/spotify-mini.rect"
+        watchChanges: true
+        printErrors: false
+        onFileChanged: reload()
+        onLoaded: win.parseHole(text())
+        onLoadFailed: win.holeRect = null
+    }
+    // il file può nascere dopo di noi (il mini-player si apre più tardi): ricontrolla ogni 2 s
+    Timer { interval: 2000; running: true; repeat: true; onTriggered: holeFile.reload() }
+    property Region holeReg: Region {
+        intersection: Intersection.Subtract
+        x: win.holeRect ? win.holeRect.x : 0
+        y: win.holeRect ? win.holeRect.y : 0
+        width: win.holeRect ? win.holeRect.w : 0
+        height: win.holeRect ? win.holeRect.h : 0
+    }
+    readonly property var holeRegs: win.holeRect ? [win.holeReg] : []
 
     // ---------- Dov'è il cursore (quando passa sulla nostra superficie) ----------
     // Su Wayland un programma non può sapere dov'è il cursore sopra alle finestre degli altri:
