@@ -2792,7 +2792,7 @@ PanelWindow {
         id: platProc
         // "ph": le foto sul desktop di ~/.config/photo-widget, solo se quel widget è acceso
         command: ["sh", "-c", "printf '{\"w\":'; niri msg -j windows; printf ',\"ws\":'; niri msg -j workspaces; printf ',\"ph\":'; " +
-            "if pgrep -f '^qs -p /home/alice/.config/photo-widget' >/dev/null && [ -s /run/user/1000/photo-widgets.json ]; " +
+            "if pgrep -f \"^qs -p $HOME/.config/photo-widget\" >/dev/null && [ -s /run/user/1000/photo-widgets.json ]; " +
             "then cat /run/user/1000/photo-widgets.json; else printf '[]'; fi; printf '}'"]
         stdout: StdioCollector { onStreamFinished: win.updatePlats(this.text) }
     }
